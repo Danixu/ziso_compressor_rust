@@ -1,6 +1,7 @@
 mod args;
 mod compressor;
 mod decompressor;
+mod progress;
 mod types;
 mod utils;
 
@@ -76,9 +77,6 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // Validate output file
     validate_output_file(&output_filename, args.force)?;
 
-    // Open output file
-    let output_file = open_output_file(&output_filename)?;
-
     // Print operation info
     let displayed_block_size = if compressed {
         peek_zso_block_size(&mut input_file)?
@@ -93,14 +91,33 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         displayed_block_size,
     );
 
-    // Execute compression or decompression
-    if compressed {
-        decompressor(args, input_file, output_file)?;
-    } else {
-        compressor(args, input_file, output_file)?;
-    }
+    // Atomic output: write to `<output>.tmp` (a sibling, so it's the SAME
+    // filesystem as `output`, not `/tmp`), then `sync_all` + `rename`. The real
+    // output is never truncated, and a failed run never leaves a partial file;
+    // `.tmp` is removed on error. Nothing is moved across drives.
+    let temp_filename = temp_sibling_path(&output_filename);
+    ensure_distinct_files(&input_filename, &temp_filename)?;
 
-    Ok(())
+    // Open a temp output file, not the real one
+    let output_file = open_output_file(&temp_filename)?;
+
+    // Execute compression or decompression
+    let result = if compressed {
+        decompressor(args, input_file, output_file)
+    } else {
+        compressor(args, input_file, output_file)
+    };
+
+    match result {
+        Ok(()) => {
+            sync_and_rename(&temp_filename, &output_filename)?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp_filename);
+            Err(e.into())
+        }
+    }
 }
 
 fn open_input_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Error>> {
@@ -182,6 +199,29 @@ fn open_output_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Erro
         .truncate(true)
         .open(filename)
         .map_err(|e| format!("Cannot open output file {:?}: {}", filename, e).into())
+}
+
+/// `<output>.tmp`, a sibling of `output`, so `rename` stays on the same
+/// filesystem / drive (no `/tmp`, no `EXDEV`).
+fn temp_sibling_path(output: &Path) -> PathBuf {
+    let mut os = output.to_path_buf().into_os_string();
+    os.push(".tmp");
+    PathBuf::from(os)
+}
+
+/// `sync_all` the temp file, then atomically `rename` it over `output`.
+/// `compressor`/`decompressor` already flushed; nothing crosses filesystems.
+fn sync_and_rename(temp: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let file =
+        File::open(temp).map_err(|e| format!("Cannot reopen temp output {:?}: {}", temp, e))?;
+    file.sync_all()
+        .map_err(|e| format!("Cannot sync temp output {:?}: {}", temp, e))?;
+    drop(file);
+
+    std::fs::rename(temp, output)
+        .map_err(|e| format!("Cannot rename {:?} -> {:?}: {}", temp, output, e))?;
+
+    Ok(())
 }
 
 /// Reads the `block_size` field (offset 16) from a ZSO header without consuming

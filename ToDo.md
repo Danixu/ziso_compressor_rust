@@ -89,24 +89,29 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - `print_operation_info` (`src/main.rs`): muestra el `block_size` real; `peek_zso_block_size` lee `offset 16` del header y rebobina. 
   - No hay test que mida RSS; se comprueba la lógica + que la descompresión sin `--block-size` funciona. Changelog `README.md` 1.0.1.
 
-- [ ] **Posible deadlock en errores** — `src/compressor.rs:172,209-214,374,572`; `src/decompressor.rs:172,211,366,480`
+- [x] **Posible deadlock en errores** — `src/compressor.rs`; `src/decompressor.rs`
   - `shared_rx_in` sigue vivo en el hilo principal mientras se hace `join` del reader; si todos los workers mueren y el reader está bloqueado en `tx_in.send`, el `Receiver` nunca se libera y el `join` espera para siempre.
-  - Arreglo: soltar `shared_rx_in` tras lanzar los workers, o usar `crossbeam-channel` + `select!` con el kill switch, o `send_timeout`.
+  - **Hecho** (arreglo sugerido `soltar shared_rx_in tras lanzar los workers`): `drop(shared_rx_in);` tras el `for i in 0..args.threads` y antes de `drop(tx_out)`/lanzar el reader. Cuando todos los workers caen, `rx` no existe → `tx_in.send` → `Err` → `reader_kill_switch` + `return`. 
+  - La alternativa `crossbeam-channel`+`select!`/`send_timeout` no se adopta. No hay test que fuerce workers panic + reader bloqueado; se verifica suite + `kill_switch`. Changelog `README.md` 1.0.1.
 
-- [ ] **Reporter thread** — `src/compressor.rs:115-158`; `src/decompressor.rs:116-159`
-  - División por cero si `total_blocks == 0` (`compressor.rs:136`, `decompressor.rs:137`).
-  - Imprime "100%" aunque haya error (`compressor.rs:127`, `decompressor.rs:128`).
-  - `unwrap()` en el flush de stdout (panic con `| head`).
-  - No se detiene en returns tempranos.
-  - Arreglo: extraer un `Progress` común (valorar `indicatif`), proteger totales y usar `let _ =` en el flush.
+- [x] **Reporter thread** — `src/progress.rs` + `src/compressor.rs` + `src/decompressor.rs`
+  - División por cero si `total_blocks == 0`. Imprime "100%" aunque haya error. `unwrap()` en el flush de stdout (panic con `| head`). No se detiene en returns tempranos.
+  - **Hecho**: **`Progress` común** en `src/progress.rs` (antes ~45 líneas duplicadas en cada fichero):
+    - `Progress` clonable; `inc_block`, `add_original`, `add_compressed`, `set_failed`; `total_blocks.max(1)`; `processed.min(total)` + `u128` (sin `*100` overflow; `%<=100`); `original==0 -> ratio 0`.
+    - `ProgressGuard` RAII: `thread::Builder::spawn(...)->io::Result` (no `thread::spawn` panic); `stop(success)`; **`Drop`** para y `join` siempre; `join` **no** `unwrap`.
+    - `let _ =` en `write!/writeln!/flush`; `print!/println!` (EPIPE) fuera.
+    - **no "100%" si `failed`**; en `stop(success=false)`/`Drop` no se imprime la línea final; `reporter_kill_switch` separado eliminado.
+  - Ambos `compressor`/`decompressor` usan `ProgressGuard::spawn(total_blocks)` y `progress.clone()` en los workers. 
+  - `indicatif` no se añade. **Tests**: unitarios en `src/progress.rs`. La suite + `clippy` confirman. Changelog `README.md` 1.0.1.
 
 - [x] **`let _ = output_file.write_all(&header)`** — `src/compressor.rs`
   - Ignora errores de escritura de la cabecera.
   - **Hecho** en P0 #8: `output_file.write_all(&header).map_err(...)?`. Changelog `README.md` 1.0.1.
 
-- [ ] **Archivo de salida parcial si falla la operación**
+- [x] **Archivo de salida parcial si falla la operación** — `src/main.rs`
   - No hay limpieza ni rename atómico.
-  - Arreglo: escribir a `<output>.tmp`, `sync_all()` y renombrar al terminar; borrar el `.tmp` en error/Ctrl+C.
+  - **Hecho** (restringido por el usuario a **no mover datos entre unidades**): escribir a `<output>.tmp`, **al lado de `output`, mismo directorio / misma unidad, NO `/tmp`**, `sync_all()`, `rename` atómico; **la salida real no se trunca**; `.tmp` se borra en `Err`; `ensure_distinct_files(input, temp)`; `open_output_file(temp)`. `sync_and_rename` = `File::open` + `sync_all` + `rename`. 
+  - La creación/limpieza de `.tmp` **en Ctrl+C** no se cablea (no hay manejador de señales; el temp es hermano del output, no en /tmp). Solapa con el paso 5 (entrada==salida) y P0#8. **Test**: `tests/atomic_output.rs`. Changelog `README.md` 1.0.1.
 
 - [ ] **Archivo vacío** — `src/main.rs:101`
   - `is_compressed_file` hace `read_exact` de 4 bytes y falla con un mensaje poco claro.
