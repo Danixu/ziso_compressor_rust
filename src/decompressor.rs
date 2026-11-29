@@ -8,8 +8,8 @@ use log::{debug, error, info, trace};
 use lzzzz::lz4;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self};
 use std::time::Duration;
 
@@ -238,12 +238,12 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
-    let (tx_in, rx_in) = mpsc::sync_channel::<MessageBlock>(args.queue_size);
-    let (tx_out, rx_out) = mpsc::sync_channel::<MessageBlock>(args.queue_size);
+    let (tx_in, rx_in) = crossbeam_channel::bounded::<MessageBlock>(args.queue_size);
+    let (tx_out, rx_out) = crossbeam_channel::bounded::<MessageBlock>(args.queue_size);
 
     // Protect the rx_in with a mutex to allow multiple workers to read from it.
     // Arc (Atomic Reference Counting) allows to share it between threads securely.
-    let shared_rx_in = Arc::new(Mutex::new(rx_in));
+    let shared_rx_in = Arc::new(rx_in);
 
     // Initialize the workers (compression threads)
     debug!("Initializing the workers");
@@ -276,13 +276,11 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                     // Pull a block from the shared receiver.
                     debug!("Getting a new rx message");
                     let message = {
-                        trace!("Getting the rx lock");
-                        let lock = rx.lock().unwrap();
                         trace!("Pulling the rx queue message");
-                        match lock.recv_timeout(Duration::from_millis(100)) {
+                        match rx.recv_timeout(Duration::from_millis(100)) {
                             Ok(message) => message,
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                         }
                     };
 
@@ -582,11 +580,11 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                             out_of_order_buffer[block_id % queue_size] = Some(block);
                         }
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                         // Timeout occurred, loop will check kill_switch again
                         continue;
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                         // All workers have finished, channel is closed
                         debug!("Output channel closed. All workers finished processing.");
                         break;

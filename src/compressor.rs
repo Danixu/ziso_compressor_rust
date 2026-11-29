@@ -7,8 +7,8 @@ use lzzzz::{lz4, lz4_hc};
 use std::cmp;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -134,12 +134,12 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
-    let (tx_in, rx_in) = mpsc::sync_channel::<MessageBlock>(args.queue_size);
-    let (tx_out, rx_out) = mpsc::sync_channel::<MessageBlock>(args.queue_size);
+    let (tx_in, rx_in) = crossbeam_channel::bounded::<MessageBlock>(args.queue_size);
+    let (tx_out, rx_out) = crossbeam_channel::bounded::<MessageBlock>(args.queue_size);
 
     // Protect the rx_in with a mutex to allow multiple workers to read from it.
     // Arc (Atomic Reference Counting) allows to share it between threads securely.
-    let shared_rx_in = Arc::new(Mutex::new(rx_in));
+    let shared_rx_in = Arc::new(rx_in);
 
     // Map compression level (1-12) to LZ4 acceleration 1..=LZ4_MAX_ACCELERATION
     let lz4_acceleration = lz4_acceleration(args.level);
@@ -172,10 +172,8 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                     // Get the lock, pull a block and drop the lock immediately.
                     debug!("Getting a new rx message");
                     let message_opt = {
-                        trace!("Getting the rx lock");
-                        let lock = rx.lock().unwrap();
                         trace!("Pulling the rx queue message");
-                        lock.recv().ok() // ok() returns None if the queue was closed (EOF).
+                        rx.recv().ok() // ok() returns None if the queue was closed (EOF).
                     };
 
                     match message_opt {
@@ -477,11 +475,11 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                             out_of_order_buffer[block_id % args.queue_size] = Some(block);
                         }
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                         // Timeout occurred, continue checking for kill_switch
                         continue;
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                         // All workers have finished, channel is closed
                         debug!("Output channel closed. All workers finished processing.");
                         break;

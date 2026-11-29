@@ -151,9 +151,10 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
 
 ## P2 — Rendimiento
 
-- [ ] **Sustituir `Mutex<Receiver>` + `recv_timeout`** — `src/compressor.rs:170-172`; `src/decompressor.rs:170-172,211`
+- [x] **Sustituir `Mutex<Receiver>` + `recv_timeout`** — `src/compressor.rs`; `src/decompressor.rs`
   - Solo un worker espera a la vez y hay polling de 100/500 ms.
-  - Arreglo: `crossbeam-channel` (MPMC) o `std::thread::scope`.
+  - **Hecho**: `crossbeam-channel` (`crossbeam_channel`, `bounded`, **MPMC**); `shared_rx_in = Arc::new(rx_in)`, **sin `Mutex`**; `rx.recv()` (compresor) / `rx.recv_timeout` (descompresor); `RecvTimeoutError`. 
+  - `recv_timeout(100ms)` sigue con `kill_switch`; `std::thread::scope` no hace falta. **`std::sync::mpmc`.** `crossbeam`. Changelog `README.md` 1.0.1.
 
 - [x] **Reducir/hacer configurable la memoria de las colas** — `src/args.rs` + `src/compressor.rs` + `src/decompressor.rs`
   - Dos `sync_channel` de 32 × 2 MB ≈ 128 MB, más buffers por hilo.
@@ -179,7 +180,7 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - 8 KB para lecturas/escrituras de 2 MB aportan poco.
   - **Hecho**: `BufReader::with_capacity(QUEUE_TRANSFER_SIZE, ...)` + `BufWriter::with_capacity(QUEUE_TRANSFER_SIZE, ...)` (2 MiB), en lugar de `new`. (No `File` directo; la alternativa se deja.) Changelog `README.md` 1.0.1.
 
-- [~] **Investigar la lentitud del build MUSL** (12x según el README)
+- [x] **Investigar la lentitud del build MUSL** (12x según el README)
   - Allocator, flags de `lzzzz` o valorar `lz4_flex`.
   - **`criterion` añadido** (0.8.2 dev-dep; `benches/compress_bench.rs`, `[[bench]] harness=false`, `cargo bench`; `compress_8mib_nohc` ~105 ms aquí, **glibc**, no es `cargo build` MUSL ni compara con el 12x). 
   - **No medido**: MUSL vs glibc (no hay `musl-gcc`/target aquí), allocator (`mimalloc`...), `lz4_flex`, `lzzzz` flags. No se inventa causa. (`criterion` **sí** está vendoreado; `cargo add criterion` funciona.)

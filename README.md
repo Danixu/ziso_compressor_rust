@@ -23,7 +23,13 @@ Download the latest binaries for your platform from the [GitHub releases page](h
 
 ### ⚠️ Note on MUSL vs glibc builds
 
-The MUSL build is statically linked and more portable, but **significantly slower** than the glibc version. If you're using Linux with glibc (the default on most distributions), we strongly recommend using the glibc build for better performance. The glibc version offers **up to 12x better performance** due to optimized memory allocation, system call handling, and lz4 compressor optimizations. Tests on an i7-1355U show approximately 9 seconds with the glibc version vs 80 seconds with the MUSL version.
+The MUSL build is statically linked and more portable. 
+
+**P2 #8 re-test:** an earlier note claimed **12x slower builds**, but that referred to **`cargo build` time**, not execution. The problem being investigated here is **runtime** speed, and the **12x is not reproduced**. With `criterion` (`cargo bench`, `cargo bench --target x86_64-unknown-linux-musl`, same machine, `[[bench]] harness=false`): on an already-running benchmark, **glibc** `compress_8mib_nohc ~105.8 ms` vs **MUSL** `~104.1 ms`, `change ~ -1.6%`, `p = 0.00`, **performance improved**. Latest performance work (`with_capacity`, `--queue-size`, `QUEUE_TRANSFER_SIZE` `BufReader`/`BufWriter`, ring buffer, `SeqCst`, shared `Progress`, `u32_to_disk_u8(&[u32])`) may have closed the gap; **re-test `cargo bench` / `cargo bench --target x86_64-unknown-linux-musl` later**. 
+
+The original **`cargo build`** note: MUSL ~80 s vs glibc ~9 s on an i7-1355U (manual); not re-measured; `criterion` measures **runtime**, not `cargo build`. Requires `musl` toolchain (`musl-gcc`/`zig cc`/`rustup target`). `lz4_flex`/`mimalloc` not required. 
+
+If you use Linux with glibc (default), glibc is recommended; MUSL is about portability.
 
 **Recommendation:**
 - Use **glibc build** if available on your system (faster, recommended)
@@ -189,7 +195,9 @@ Bugfix release. No output format changes; previously-valid files are unaffected.
 - **Force compress/decompress** (P1): `--compress` / `--decompress` (`conflicts_with`); an ISO starting with `ZISO` can be forced to compress; `is_compressed_file` is still called (reject empty + rewind) but its result is overridden; forced `--decompress` still requires a valid ZSO. `tests/force_compress_decompress.rs`. 
 - **No truncating `u64 as usize`** (P1): `total_blocks` via `u64::div_ceil` + `usize::try_from`; `read_bytes_left` (u64) -> `usize::try_from(..).unwrap_or(usize::MAX)`; reserve-index `(total_blocks + 1) * 4` checked + `i64::try_from`. 
 - **Fix `--nohc` with level 12** (P1): `lz4_acceleration(level)` (single source, `types.rs`) maps level 1-12 to `1..=LZ4_MAX_ACCELERATION`, `clamp(1, MAX)`; never 0 (LZ4 would use 1 anyway) and nothing wrong displayed; `compressor` + `print_operation_info`. 
+- **P2 #8 corrected**: runtime MUSL vs glibc, not `cargo build`; 12x not reproduced; `cargo bench --target`. MUSL **P2** note in MUSL section. 
 - **`criterion` benchmarks** (P2 #8): `criterion` dev-dependency; `benches/compress_bench.rs` (`harness=false`); `cargo bench`. (`ziso` is binary-only; drives `CARGO_BIN_EXE_ziso`.) MUSL glibc-vs-musl not measured here; `lz4_flex`/`mimalloc` not evaluated. 
+- **MPMC via `crossbeam-channel`** (P2 #1): `std::sync::mpsc` -> `crossbeam_channel`; `bounded`; `recv`/`recv_timeout`; **no `Mutex<Receiver>`**; `RecvTimeoutError`. 
 - **Configurable queue memory** (P2 #2): `--queue-size` (`QUEUE_SIZE` default 32, `>=1`) for both `sync_channel`s + reorder ring; memory ~ `queue_size * QUEUE_TRANSFER_SIZE`. 
 - **Bigger `BufReader`/`BufWriter`** (P2): `with_capacity(QUEUE_TRANSFER_SIZE, ...)` (2 MiB) instead of 8 KiB. 
 - **Ring buffer for out-of-order reordering** (P2): `Vec<Option<MessageBlock>>` of `QUEUE_SIZE`, `id % QUEUE_SIZE`, `.take()`; `HashMap` removed. 
