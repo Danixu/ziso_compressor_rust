@@ -195,6 +195,8 @@ Bugfix release. No output format changes; previously-valid files are unaffected.
 - **Force compress/decompress** (P1): `--compress` / `--decompress` (`conflicts_with`); an ISO starting with `ZISO` can be forced to compress; `is_compressed_file` is still called (reject empty + rewind) but its result is overridden; forced `--decompress` still requires a valid ZSO. `tests/force_compress_decompress.rs`. 
 - **No truncating `u64 as usize`** (P1): `total_blocks` via `u64::div_ceil` + `usize::try_from`; `read_bytes_left` (u64) -> `usize::try_from(..).unwrap_or(usize::MAX)`; reserve-index `(total_blocks + 1) * 4` checked + `i64::try_from`. 
 - **Fix `--nohc` with level 12** (P1): `lz4_acceleration(level)` (single source, `types.rs`) maps level 1-12 to `1..=LZ4_MAX_ACCELERATION`, `clamp(1, MAX)`; never 0 (LZ4 would use 1 anyway) and nothing wrong displayed; `compressor` + `print_operation_info`. 
+- **`ToDo.md` in English** + comments/logs unified toward English (P3); `Config` + `anyhow`. 
+- **`Config`** (P3 #3): `CompressConfig`/`DecompressConfig`; `compressor`/`decompressor` take only what they need. 
 - **`anyhow`** (P3 #2): `anyhow::Result`, `anyhow::Error`, `anyhow::anyhow!`, `anyhow::Error::msg`; no `Result<_,String>`/`Box<dyn Error>`. (`thiserror` not used.) 
 - **P3 #1 `progress.rs`**: shared `Progress`. 
 - **P2 #8 corrected**: runtime MUSL vs glibc, not `cargo build`; 12x not reproduced; `cargo bench --target`. MUSL **P2** note in MUSL section. 

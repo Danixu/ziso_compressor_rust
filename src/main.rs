@@ -1,4 +1,6 @@
 mod args;
+mod config;
+use config::{CompressConfig, DecompressConfig};
 
 // Set while a `<output>.tmp` exists; a Ctrl+C handler removes it.
 static TEMP_TO_CLEANUP: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -58,7 +60,8 @@ fn run(args: Args) -> anyhow::Result<()> {
         return Err(anyhow::anyhow!("The number of threads must be at least 1"));
     }
 
-    // Validate and open input file
+    // Validate and open input file. `input_filename` is a clone only to keep
+    // `args` intact for `CompressConfig`/`DecompressConfig::from_args(&args)`.
     let input_filename = args.input.clone();
     debug!("Input file: {:?}", input_filename);
 
@@ -129,9 +132,9 @@ fn run(args: Args) -> anyhow::Result<()> {
 
     // Execute compression or decompression
     let result = if compressed {
-        decompressor(args, input_file, output_file)
+        decompressor(DecompressConfig::from_args(&args), input_file, output_file)
     } else {
-        compressor(args, input_file, output_file)
+        compressor(CompressConfig::from_args(&args), input_file, output_file)
     };
 
     match result {

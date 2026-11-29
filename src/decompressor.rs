@@ -1,4 +1,4 @@
-use super::args::Args;
+use super::config::DecompressConfig;
 use super::progress::ProgressGuard;
 use super::types::{
     INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, MessageBlock, QUEUE_TRANSFER_SIZE,
@@ -43,7 +43,11 @@ fn expected_block_size(original_size: u64, block_size: u32, block_index: usize) 
         .min(block_size as u64) as usize
 }
 
-pub fn decompressor(args: Args, input_file: File, output_file: File) -> anyhow::Result<()> {
+pub fn decompressor(
+    config: DecompressConfig,
+    input_file: File,
+    output_file: File,
+) -> anyhow::Result<()> {
     info!("The input file is a ZSO file. Decompressing...");
 
     let input_metadata = input_file
@@ -254,8 +258,8 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> anyhow::
 
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
-    let (tx_in, rx_in) = crossbeam_channel::bounded::<MessageBlock>(args.queue_size);
-    let (tx_out, rx_out) = crossbeam_channel::bounded::<MessageBlock>(args.queue_size);
+    let (tx_in, rx_in) = crossbeam_channel::bounded::<MessageBlock>(config.queue_size);
+    let (tx_out, rx_out) = crossbeam_channel::bounded::<MessageBlock>(config.queue_size);
 
     // Protect the rx_in with a mutex to allow multiple workers to read from it.
     // Arc (Atomic Reference Counting) allows to share it between threads securely.
@@ -265,7 +269,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> anyhow::
     debug!("Initializing the workers");
     let mut workers = vec![];
 
-    for i in 0..args.threads {
+    for i in 0..config.threads {
         let rx = Arc::clone(&shared_rx_in);
         let tx = tx_out.clone();
         // Clone the kill_switch
@@ -539,7 +543,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> anyhow::
             let mut expected_id = 0;
             // Temporal buffer for the block ordering
             // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
-            let queue_size = args.queue_size;
+            let queue_size = config.queue_size;
             let mut out_of_order_buffer: Vec<Option<MessageBlock>> =
                 std::iter::repeat_with(|| None).take(queue_size).collect();
 

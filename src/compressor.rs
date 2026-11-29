@@ -1,4 +1,4 @@
-use super::args::Args;
+use super::config::CompressConfig;
 use super::progress::ProgressGuard;
 use super::types::{INDEX_UNCOMPRESSED_FLAG, MessageBlock, QUEUE_TRANSFER_SIZE, lz4_acceleration};
 use super::utils::{padding_calculator, u32_to_disk_u8};
@@ -12,7 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Result<()> {
+pub fn compressor(
+    config: CompressConfig,
+    input_file: File,
+    output_file: File,
+) -> anyhow::Result<()> {
     info!("The input file is a image file. Compressing...");
 
     let input_metadata = input_file
@@ -34,7 +38,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
     // Calculate the number of blocks in the file. `block_size` is `u32`, but
     // `original_size` is `u64`; `div_ceil` on `u64`, then `usize::try_from`.
     // Never `original_size as usize` (truncates on 32-bit targets).
-    let total_blocks_u64 = input_metadata.len().div_ceil(args.block_size as u64);
+    let total_blocks_u64 = input_metadata.len().div_ceil(config.block_size as u64);
     let total_blocks: usize = usize::try_from(total_blocks_u64).map_err(|_| {
         anyhow::Error::msg(format!(
             "The input file is too large: {} blocks does not fit in usize on this platform",
@@ -43,10 +47,10 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
     })?;
     debug!("Number of blocks: {:?}", total_blocks);
     debug!("Last block size: {:?}", {
-        if (input_metadata.len() % args.block_size as u64) == 0 {
-            args.block_size as u64
+        if (input_metadata.len() % config.block_size as u64) == 0 {
+            config.block_size as u64
         } else {
-            input_metadata.len() % args.block_size as u64
+            input_metadata.len() % config.block_size as u64
         }
     });
 
@@ -76,7 +80,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
     header[0..4].copy_from_slice(b"ZISO"); // Magic string
     header[4..8].copy_from_slice(&24u32.to_le_bytes()); // Header size (always 24)
     header[8..16].copy_from_slice(&input_metadata.len().to_le_bytes()); // Original size without compress
-    header[16..20].copy_from_slice(&args.block_size.to_le_bytes()); // Block size
+    header[16..20].copy_from_slice(&config.block_size.to_le_bytes()); // Block size
     header[20] = 1; // Format version (v1)
     header[21] = pos_shift; // Index alignment
     // The 22th and 23th bytes are reserved
@@ -141,25 +145,25 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
     // We get the real number of bytes to read. In case that the block_size is modified, it can differ from the QUEUE_TRANSFER_SIZE.
     // 1MB / 2KB = 512, but 1MB / 3KB = 341,33333... and partial blocks must not be read.
     let queue_real_size: usize =
-        QUEUE_TRANSFER_SIZE - (QUEUE_TRANSFER_SIZE % args.block_size as usize);
+        QUEUE_TRANSFER_SIZE - (QUEUE_TRANSFER_SIZE % config.block_size as usize);
 
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
-    let (tx_in, rx_in) = crossbeam_channel::bounded::<MessageBlock>(args.queue_size);
-    let (tx_out, rx_out) = crossbeam_channel::bounded::<MessageBlock>(args.queue_size);
+    let (tx_in, rx_in) = crossbeam_channel::bounded::<MessageBlock>(config.queue_size);
+    let (tx_out, rx_out) = crossbeam_channel::bounded::<MessageBlock>(config.queue_size);
 
     // Protect the rx_in with a mutex to allow multiple workers to read from it.
     // Arc (Atomic Reference Counting) allows to share it between threads securely.
     let shared_rx_in = Arc::new(rx_in);
 
     // Map compression level (1-12) to LZ4 acceleration 1..=LZ4_MAX_ACCELERATION
-    let lz4_acceleration = lz4_acceleration(args.level);
+    let lz4_acceleration = lz4_acceleration(config.level);
     debug!("LZ4 acceleration set to {}", lz4_acceleration);
 
     // Initialize the workers (compression threads)
     debug!("Initializing the workers");
     let mut workers = vec![];
-    for i in 0..args.threads {
+    for i in 0..config.threads {
         let rx = Arc::clone(&shared_rx_in);
         let tx = tx_out.clone();
         // Clone the kill_switch
@@ -171,7 +175,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
         let worker: Result<thread::JoinHandle<()>, std::io::Error> = thread::Builder::new()
             .name(format!("Worker-{}", i))
             .spawn(move || {
-                let mut comp_buffer = vec![0u8; lz4::max_compressed_size(args.block_size as usize)];
+                let mut comp_buffer = vec![0u8; lz4::max_compressed_size(config.block_size as usize)];
 
                 loop {
                     // If the kill_switch was activated, break the loop
@@ -193,8 +197,8 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
 
                             // Determine the number of received blocks
                             let blocks_number: usize = (message.data.len()
-                                + (args.block_size as usize - 1))
-                                / args.block_size as usize;
+                                + (config.block_size as usize - 1))
+                                / config.block_size as usize;
 
                             // Processing the data block by block
                             debug!("Processing {} blocks", blocks_number);
@@ -210,20 +214,20 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
                                 // Reference the block
                                 let current_block_size = if i == blocks_number - 1 {
                                     // The last block can be smaller than the block size, so we need to calculate the real size.
-                                    message.data.len() - (i * args.block_size as usize)
+                                    message.data.len() - (i * config.block_size as usize)
                                 } else {
-                                    args.block_size as usize
+                                    config.block_size as usize
                                 };
-                                let raw_block: &[u8] = &message.data[(i * args.block_size as usize)
-                                    ..((i * args.block_size as usize) + current_block_size)];
+                                let raw_block: &[u8] = &message.data[(i * config.block_size as usize)
+                                    ..((i * config.block_size as usize) + current_block_size)];
 
                                 // Compress the block
-                                let res = if args.disable_hc {
+                                let res = if config.disable_hc {
                                     trace!("Compressing using LZ4");
                                     lz4::compress(raw_block, &mut comp_buffer, lz4_acceleration)
                                 } else {
                                     trace!("Compressing using LZ4HC");
-                                    lz4_hc::compress(raw_block, &mut comp_buffer, args.level)
+                                    lz4_hc::compress(raw_block, &mut comp_buffer, config.level)
                                 };
 
                                 match res {
@@ -394,7 +398,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
             // Temporal buffer for the block ordering
             // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
             let mut out_of_order_buffer: Vec<Option<MessageBlock>> =
-                std::iter::repeat_with(|| None).take(args.queue_size).collect();
+                std::iter::repeat_with(|| None).take(config.queue_size).collect();
 
             // Variable to know the current header position
             let mut index_pos = 0;
@@ -445,7 +449,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
                             }
 
                             // Check if the next blocks are in the ordering buffer
-                            while let Some(buffered_data) = out_of_order_buffer[expected_id % args.queue_size].take()
+                            while let Some(buffered_data) = out_of_order_buffer[expected_id % config.queue_size].take()
                             {
                                 debug!("Writing the block {} from the buffer with size {}", expected_id, buffered_data.data.len());
                                 // If the next block was waiting in the buffer, then write it into the file
@@ -485,7 +489,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
                             );
                             // If the block doesn't matches the expected block then store it in the ordering buffer.
                             let block_id = block.id;
-                            out_of_order_buffer[block_id % args.queue_size] = Some(block);
+                            out_of_order_buffer[block_id % config.queue_size] = Some(block);
                         }
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
@@ -521,7 +525,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Re
             // HDL Fix: Add padding at the end of the file if enabled and necessary.
             // The index was just written at offset 24, so the stream is not at the
             // end of the data. Move to the real end of the data before padding.
-            if args.hdl_fix {
+            if config.hdl_fix {
                 if let Err(e) = output_file.seek(SeekFrom::Start(outfile_current_pos)) {
                     error!("Error seeking to the end of the data for HDL Fix: {}", e);
                     writer_kill_switch.store(true, Ordering::SeqCst);
