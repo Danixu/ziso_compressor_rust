@@ -113,8 +113,9 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
   - **`progress.rs`** `Progress`/`ProgressGuard`. Workers `crossbeam`. No `pipeline.rs`/`index.rs`; not all duplication removed; `index` writing is compressor-only.
 - [x] **Use `thiserror`/`anyhow`** — `anyhow::Result`, `anyhow::anyhow!`, `anyhow::Error::msg`; no `From<String>`. `thiserror` not used. 
 - [x] **Pass a `Config` with only needed fields** — `src/config.rs` `CompressConfig`/`DecompressConfig`. `args.input.clone()` kept only to retain `args`. 
-- [ ] **Separate message types**
-  - `MessageBlock` -> `InputChunk`/`OutputChunk`. Not done. 
+- [x] **Separate message types** — `src/types.rs`
+  - **`MessageBlock` removed.** `InputChunk` (`id`,`data`, reader->workers) + `OutputChunk` (`id`,`start_block`,`compressed`,`blocksize`,`data`, workers->writer). 
+  - `start_block`. compressor `tx_in` `InputChunk` + `OutputChunk.start_block=0`. decompressor `tx_in` `OutputChunk`. 
 - [x] **Unify comment/log language**
   - **`ToDo.md` translated to English.** Comments/logs still mixed; typos (`succesfully`, `Writting`, `writter`, `alignement`, `curren`, `readed`, `doesn't matches`, `no compressed`) to fix. `README` in English. 
 - [ ] **Fix `README.md` `******`** — not done. 

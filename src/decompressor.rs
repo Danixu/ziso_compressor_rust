@@ -1,7 +1,7 @@
 use super::config::DecompressConfig;
 use super::progress::ProgressGuard;
 use super::types::{
-    INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, MessageBlock, QUEUE_TRANSFER_SIZE,
+    INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, InputChunk, OutputChunk, QUEUE_TRANSFER_SIZE,
 };
 use super::utils::{padding_calculator, u8_from_disk_to_u32};
 use log::{debug, error, info, trace};
@@ -258,8 +258,8 @@ pub fn decompressor(
 
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
-    let (tx_in, rx_in) = crossbeam_channel::bounded::<MessageBlock>(config.queue_size);
-    let (tx_out, rx_out) = crossbeam_channel::bounded::<MessageBlock>(config.queue_size);
+    let (tx_in, rx_in) = crossbeam_channel::bounded::<OutputChunk>(config.queue_size);
+    let (tx_out, rx_out) = crossbeam_channel::bounded::<OutputChunk>(config.queue_size);
 
     // Protect the rx_in with a mutex to allow multiple workers to read from it.
     // Arc (Atomic Reference Counting) allows to share it between threads securely.
@@ -307,7 +307,7 @@ pub fn decompressor(
                     debug!("Received a message. Processing...");
                     let blocks_number: usize = message.compressed.len();
                     debug!("Processing the block id {} with {} blocks", message.id, blocks_number);
-                    let mut out_message = MessageBlock {
+                    let mut out_message = OutputChunk {
                         id: message.id,
                         start_block: message.start_block,
                         compressed: Vec::new(),
@@ -513,7 +513,7 @@ pub fn decompressor(
 
                 // Send to the input channel with better error handling
                 debug!("Sending the block ID {} to the workers", id);
-                match tx_in.send(MessageBlock {
+                match tx_in.send(OutputChunk {
                     id: id,
                     start_block: current_block,
                     compressed: cb_compressed,
@@ -544,7 +544,7 @@ pub fn decompressor(
             // Temporal buffer for the block ordering
             // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
             let queue_size = config.queue_size;
-            let mut out_of_order_buffer: Vec<Option<MessageBlock>> =
+            let mut out_of_order_buffer: Vec<Option<OutputChunk>> =
                 std::iter::repeat_with(|| None).take(queue_size).collect();
 
             // The loop works until all the workers tx_out are closed, pausing when there is no data.

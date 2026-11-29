@@ -1,6 +1,8 @@
 use super::config::CompressConfig;
 use super::progress::ProgressGuard;
-use super::types::{INDEX_UNCOMPRESSED_FLAG, MessageBlock, QUEUE_TRANSFER_SIZE, lz4_acceleration};
+use super::types::{
+    INDEX_UNCOMPRESSED_FLAG, InputChunk, OutputChunk, QUEUE_TRANSFER_SIZE, lz4_acceleration,
+};
 use super::utils::{padding_calculator, u32_to_disk_u8};
 use log::{debug, error, info, trace};
 use lzzzz::{lz4, lz4_hc};
@@ -149,8 +151,8 @@ pub fn compressor(
 
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
-    let (tx_in, rx_in) = crossbeam_channel::bounded::<MessageBlock>(config.queue_size);
-    let (tx_out, rx_out) = crossbeam_channel::bounded::<MessageBlock>(config.queue_size);
+    let (tx_in, rx_in) = crossbeam_channel::bounded::<InputChunk>(config.queue_size);
+    let (tx_out, rx_out) = crossbeam_channel::bounded::<OutputChunk>(config.queue_size);
 
     // Protect the rx_in with a mutex to allow multiple workers to read from it.
     // Arc (Atomic Reference Counting) allows to share it between threads securely.
@@ -202,9 +204,9 @@ pub fn compressor(
 
                             // Processing the data block by block
                             debug!("Processing {} blocks", blocks_number);
-                            let mut out_message = MessageBlock {
+                            let mut out_message = OutputChunk {
                                 id: message.id,
-                                start_block: message.start_block,
+                                start_block: 0,
                                 compressed: vec![false; blocks_number],
                                 blocksize: vec![0; blocks_number],
                                 data: Vec::with_capacity(queue_real_size),
@@ -358,14 +360,7 @@ pub fn compressor(
                 }
 
                 // Send to the input channel
-                if let Err(e) = tx_in.send(MessageBlock {
-                    id: id,
-                    // Only used by the decompressor.
-                    start_block: 0,
-                    compressed: Vec::new(),
-                    blocksize: Vec::new(),
-                    data: data,
-                }) {
+                if let Err(e) = tx_in.send(InputChunk { id, data }) {
                     error!("Error sending data to workers: {}", e);
                     reader_kill_switch.store(true, Ordering::SeqCst);
                     return;
@@ -397,7 +392,7 @@ pub fn compressor(
             let mut expected_id = 0;
             // Temporal buffer for the block ordering
             // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
-            let mut out_of_order_buffer: Vec<Option<MessageBlock>> =
+            let mut out_of_order_buffer: Vec<Option<OutputChunk>> =
                 std::iter::repeat_with(|| None).take(config.queue_size).collect();
 
             // Variable to know the current header position
