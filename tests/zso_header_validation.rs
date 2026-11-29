@@ -110,5 +110,14 @@ fn header_validation() {
     m[28..32].copy_from_slice(&0u32.to_le_bytes()); // index[1] < index[0]
     assert_rejected(&m, &dir, "monotonic");
 
+    // stored size larger than block_size + alignment
+    let mut m = valid_zso();
+    m[28..32].copy_from_slice(&(32u32 + 4096).to_le_bytes());
+    assert_rejected(&m, &dir, "exceeds block_size");
+
+    // index claims a block that is not present in the file (truncated data)
+    let m = valid_zso();
+    assert_rejected(&m[..(32 + 1024)], &dir, "does not match the expected size");
+
     fs::remove_dir_all(&dir).unwrap();
 }

@@ -23,10 +23,11 @@ struct Inner {
     compressed_bytes: AtomicU64,
     stop: AtomicBool,
     failed: AtomicBool,
+    silent: bool,
 }
 
 impl Progress {
-    /// Block processed. `processed_blocks` never exceeds `total_blocks`.
+    /// Block processed. The display caps this at `total_blocks`.
     pub fn inc_block(&self) {
         self.inner.processed_blocks.fetch_add(1, Ordering::SeqCst);
     }
@@ -81,6 +82,9 @@ impl Progress {
     }
 
     fn print(&self, out: &mut impl Write, pct: u8) {
+        if self.inner.silent {
+            return;
+        }
         let ratio = Self::ratio(self.compressed_bytes(), self.original_bytes());
         // `print!`/`println!` panic on EPIPE; `write!` + ignore error, then flush.
         let _ = write!(
@@ -110,7 +114,7 @@ impl Progress {
         }
 
         // Final line: only on success, and only if not already at 100%.
-        if !self.failed() {
+        if !self.failed() && !self.inner.silent {
             self.print(&mut out, 100);
             let _ = writeln!(out);
             let _ = out.flush();
@@ -126,7 +130,8 @@ pub struct ProgressGuard {
 }
 
 impl ProgressGuard {
-    pub fn spawn(total_blocks: usize) -> io::Result<ProgressGuard> {
+    /// `silent` suppresses all stdout progress (`--quiet`).
+    pub fn spawn(total_blocks: usize, silent: bool) -> io::Result<ProgressGuard> {
         let progress = Progress {
             inner: Arc::new(Inner {
                 total_blocks: total_blocks.max(1),
@@ -135,6 +140,7 @@ impl ProgressGuard {
                 compressed_bytes: AtomicU64::new(0),
                 stop: AtomicBool::new(false),
                 failed: AtomicBool::new(false),
+                silent,
             }),
         };
 
@@ -186,7 +192,7 @@ mod tests {
     /// `total_blocks == 0` must not divide by zero.
     #[test]
     fn spawn_zero_total_blocks_does_not_div_by_zero() {
-        let guard = ProgressGuard::spawn(0).unwrap();
+        let guard = ProgressGuard::spawn(0, false).unwrap();
         let progress = guard.progress();
         progress.inc_block();
         guard.stop(true);
@@ -195,7 +201,7 @@ mod tests {
     /// `total_blocks == 0`, `original == 0` -> 0% ratio, no panic.
     #[test]
     fn zero_counts_do_not_panic() {
-        let guard = ProgressGuard::spawn(0).unwrap();
+        let guard = ProgressGuard::spawn(0, false).unwrap();
         let progress = guard.progress();
         assert_eq!(progress.percentage(), 0);
         assert_eq!(Progress::ratio(10, 0), 0.0);
@@ -207,7 +213,7 @@ mod tests {
     /// hang (`Drop` -> `finish` + `join`).
     #[test]
     fn drop_without_stop_does_not_hang() {
-        let guard = ProgressGuard::spawn(5).unwrap();
+        let guard = ProgressGuard::spawn(5, false).unwrap();
         let _progress = guard.progress();
         // `guard` dropped here without `stop(...)`.
     }
@@ -215,7 +221,7 @@ mod tests {
     /// `stop(success)` doesn't hang or `join().unwrap()` panic.
     #[test]
     fn stop_success_and_failure_do_not_hang() {
-        ProgressGuard::spawn(3).unwrap().stop(true);
-        ProgressGuard::spawn(3).unwrap().stop(false);
+        ProgressGuard::spawn(3, false).unwrap().stop(true);
+        ProgressGuard::spawn(3, false).unwrap().stop(false);
     }
 }

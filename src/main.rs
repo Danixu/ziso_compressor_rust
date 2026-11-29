@@ -2,8 +2,11 @@ mod args;
 mod config;
 use config::{CompressConfig, DecompressConfig};
 
-// Set while a `<output>.tmp` exists; a Ctrl+C handler removes it.
-static TEMP_TO_CLEANUP: Mutex<Option<PathBuf>> = Mutex::new(None);
+// Set while a `<output>.tmp` exists; a Ctrl+C handler removes it with
+// `unlink` (async-signal-safe). Old pointers are intentionally leaked: the
+// handler may still be using them when the path is replaced.
+static TEMP_TO_CLEANUP: std::sync::atomic::AtomicPtr<std::os::raw::c_char> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 mod compressor;
 mod decompressor;
 mod progress;
@@ -17,14 +20,19 @@ use decompressor::decompressor;
 use log::{debug, info, trace};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::thread;
 use types::lz4_acceleration;
 
 fn main() -> anyhow::Result<()> {
-    // Initialize the logger
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+    let args = Args::parse();
+
+    // `--quiet`: errors only, no info log and no progress on stdout.
+    let log_filter = if args.quiet { "error" } else { "info" };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_filter))
         .format(|buf, record| {
             let current_thread = thread::current();
             let thread_name = current_thread.name().unwrap_or("Main");
@@ -46,7 +54,6 @@ fn main() -> anyhow::Result<()> {
     info!("Starting the ZSO compressor/decompressor");
 
     install_ctrlc_temp_cleanup();
-    let args = Args::parse();
     run(args)
 }
 
@@ -82,11 +89,17 @@ fn run(args: Args) -> anyhow::Result<()> {
             return Err(anyhow::anyhow!("--check requires a ZSO (`.zso`) input"));
         }
         let tmp = temp_sibling_path(&input_filename);
-        // reuse `decompressor` (which validates header + index + blocks)
-        let tmp_file = open_output_file(&tmp)?;
-        let res = decompressor(DecompressConfig::from_args(&args), input_file, tmp_file);
+        ensure_distinct_files(&input_filename, &tmp)?;
+        validate_output_file(&tmp, true)?;
+        set_temp_cleanup(Some(tmp.clone()));
+        // Reuse `decompressor` (validates header + index + every block).
+        let res = match open_output_file(&tmp) {
+            Ok(tmp_file) => decompressor(DecompressConfig::from_args(&args), input_file, tmp_file),
+            Err(e) => Err(e),
+        };
+        set_temp_cleanup(None);
         let _ = std::fs::remove_file(&tmp);
-        return res.map(|_| ());
+        return res;
     }
 
     let compressed = if args.decompress {
@@ -155,52 +168,77 @@ fn run(args: Args) -> anyhow::Result<()> {
 
     match result {
         Ok(()) => {
+            // Verify BEFORE publishing: a failed verification must not leave a
+            // corrupt result at the real output path.
+            if args.verify {
+                verify_roundtrip(&args, compressed, &input_filename, &temp_filename)?;
+            }
             set_temp_cleanup(None);
             sync_and_rename(&temp_filename, &output_filename)?;
-
-            // `--verify` ("descomprimir y comparar"): for compression, decompress
-            // the produced `.zso` to a throwaway sibling and byte-compare with
-            // `input_filename`. No extra output is left.
-            if args.verify {
-                verify_roundtrip(&args, compressed, &input_filename, &output_filename)?;
-            }
             Ok(())
         }
         Err(e) => {
             set_temp_cleanup(None);
             let _ = std::fs::remove_file(&temp_filename);
-            Err(anyhow::Error::msg(e.to_string()))
+            Err(e)
         }
     }
 }
 
-/// `--verify`. If `compressed` (input was a ZSO -> `.iso`), nothing extra here;
-/// the inverse check would be re-compressing. For **compression**, decompress
-/// `output_filename` to a throwaway sibling and byte-compare with `input_filename`.
+/// `--verify`: check the produced temp result before it is published.
+///
+/// * Compression: decompress the produced `.zso` and byte-compare with the input.
+/// * Decompression: re-compress the produced `.iso`, decompress it again and
+///   byte-compare with the produced `.iso` (the ZSO format has no checksum, so
+///   this is the only way to verify content).
+///
+/// All scratch files are siblings of `produced` and are removed on every path.
 fn verify_roundtrip(
     args: &Args,
     compressed: bool,
     input_filename: &Path,
-    output_filename: &Path,
+    produced: &Path,
 ) -> anyhow::Result<()> {
-    if compressed {
-        return Ok(());
+    let restored = verify_temp_path(produced, ".verify-restored.iso");
+    let recompressed = verify_temp_path(produced, ".verify-recompressed.zso");
+
+    for scratch in [&restored, &recompressed] {
+        ensure_distinct_files(input_filename, scratch)?;
+        ensure_distinct_files(produced, scratch)?;
+        validate_output_file(&scratch.to_path_buf(), true)?;
     }
 
-    let restored = output_filename.with_extension("verify-tmp");
-    let restored_file = open_output_file(&restored)?;
-    let zso_file = File::open(output_filename)
-        .map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", output_filename, e)))?;
+    let result = (|| -> anyhow::Result<()> {
+        if !compressed {
+            let zso = File::open(produced)
+                .map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", produced, e)))?;
+            let restored_file = open_output_file(&restored)?;
+            decompressor(DecompressConfig::from_args(args), zso, restored_file)?;
+            compare_files(input_filename, &restored)
+        } else {
+            let iso = File::open(produced)
+                .map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", produced, e)))?;
+            let recompressed_file = open_output_file(&recompressed)?;
+            compressor(CompressConfig::from_args(args), iso, recompressed_file)?;
 
-    let result = decompressor(DecompressConfig::from_args(args), zso_file, restored_file);
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&restored);
-        return Err(e);
-    }
+            let zso = File::open(&recompressed).map_err(|e| {
+                anyhow::Error::msg(format!("Cannot open {:?}: {}", recompressed, e))
+            })?;
+            let restored_file = open_output_file(&restored)?;
+            decompressor(DecompressConfig::from_args(args), zso, restored_file)?;
+            compare_files(produced, &restored)
+        }
+    })();
 
-    let cmp = compare_files(input_filename, &restored);
     let _ = std::fs::remove_file(&restored);
-    cmp
+    let _ = std::fs::remove_file(&recompressed);
+    result
+}
+
+fn verify_temp_path(base: &Path, suffix: &str) -> PathBuf {
+    let mut os = base.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
 }
 
 /// Byte-compare two files in chunks; also checks sizes. No huge allocations.
@@ -243,9 +281,13 @@ fn compare_files(a: &Path, b: &Path) -> anyhow::Result<()> {
 }
 
 fn set_temp_cleanup(path: Option<PathBuf>) {
-    if let Ok(mut guard) = TEMP_TO_CLEANUP.lock() {
-        *guard = path;
-    }
+    let ptr = match path {
+        Some(p) => std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map(std::ffi::CString::into_raw)
+            .unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    };
+    TEMP_TO_CLEANUP.store(ptr, Ordering::SeqCst);
 }
 
 /// On Ctrl+C (SIGINT): remove the atomic temp file and exit. Uses `libc`.
@@ -253,15 +295,22 @@ fn install_ctrlc_temp_cleanup() {
     #[cfg(unix)]
     {
         unsafe extern "C" fn handle_sigint(_sig: i32) {
-            // `try_lock`, not `lock`: don't deadlock if SIGINT arrives while
-            // `set_temp_cleanup` holds the mutex.
-            if let Ok(guard) = TEMP_TO_CLEANUP.try_lock()
-                && let Some(temp) = guard.as_ref()
-            {
-                let _ = std::fs::remove_file(temp);
+            // Only async-signal-safe calls here: `unlink`, `write`, `_exit`.
+            // No mutex, allocation or `std::fs` in a signal context.
+            let temp = TEMP_TO_CLEANUP.load(Ordering::SeqCst);
+            if !temp.is_null() {
+                unsafe { libc::unlink(temp) };
             }
-            // 130 = 128 + SIGINT(2)
-            unsafe { libc::_exit(130) };
+            let msg = b"\nziso: interrupted (SIGINT)\n";
+            unsafe {
+                libc::write(
+                    libc::STDERR_FILENO,
+                    msg.as_ptr() as *const libc::c_void,
+                    msg.len(),
+                );
+                // 130 = 128 + SIGINT(2)
+                libc::_exit(130);
+            }
         }
 
         // `unsafe`: registering a signal handler. `handle_sigint` runs in a
@@ -299,8 +348,18 @@ fn is_compressed_file(file: &mut File) -> anyhow::Result<bool> {
     }
 
     let mut input_header: [u8; 4] = [0; 4];
-    file.read_exact(&mut input_header)
-        .map_err(|e| anyhow::Error::msg(format!("Cannot read the input file header: {}", e)))?;
+    match file.read_exact(&mut input_header) {
+        Ok(()) => {}
+        // 1-3 byte files cannot be a ZSO; treat them as a raw ISO instead of
+        // failing with an opaque `read_exact` EOF error.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+        Err(e) => {
+            return Err(anyhow::Error::msg(format!(
+                "Cannot read the input file header: {}",
+                e
+            )));
+        }
+    }
 
     trace!("Input file header: {:?}", &input_header);
 

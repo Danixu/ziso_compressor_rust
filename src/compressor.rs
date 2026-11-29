@@ -7,6 +7,7 @@ use super::utils::{padding_calculator, u32_to_disk_u8};
 use log::{debug, error, info, trace};
 use lzzzz::{lz4, lz4_hc};
 use std::cmp;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
@@ -72,9 +73,9 @@ pub fn compressor(
     };
     debug!("The index shifting will be {} for this iso", pos_shift);
 
-    // Data block alignement variables
+    // Data block alignment variables
     let alignment = 1usize << pos_shift;
-    debug!("The aligment will be {}", alignment);
+    debug!("The alignment will be {}", alignment);
 
     // Generate the ZSO header
     debug!("Generating the ZSO header");
@@ -89,12 +90,10 @@ pub fn compressor(
     trace!("ZSO Header {:?}", &header);
 
     // Write the header
-    debug!("Writting the ZSO header into the output file");
-    output_file.write_all(&header).map_err(|e| {
-        anyhow::Error::msg(anyhow::Error::msg(format!(
-            "Error writing the ZSO header: {e}"
-        )))
-    })?;
+    debug!("Writing the ZSO header into the output file");
+    output_file
+        .write_all(&header)
+        .map_err(|e| anyhow::Error::msg(format!("Error writing the ZSO header: {e}")))?;
 
     // Write the empty index to reserve the space
     debug!("Reserving the index data space in the output file");
@@ -136,7 +135,7 @@ pub fn compressor(
     let kill_switch = Arc::new(AtomicBool::new(false));
 
     // Shared progress reporter (single implementation; see `progress.rs`).
-    let progress_guard = ProgressGuard::spawn(total_blocks).map_err(|e| {
+    let progress_guard = ProgressGuard::spawn(total_blocks, config.quiet).map_err(|e| {
         kill_switch.store(true, Ordering::SeqCst);
         anyhow::Error::msg(format!(
             "There was an error creating the reporter thread: {e}"
@@ -154,8 +153,8 @@ pub fn compressor(
     let (tx_in, rx_in) = crossbeam_channel::bounded::<InputChunk>(config.queue_size);
     let (tx_out, rx_out) = crossbeam_channel::bounded::<OutputChunk>(config.queue_size);
 
-    // Protect the rx_in with a mutex to allow multiple workers to read from it.
-    // Arc (Atomic Reference Counting) allows to share it between threads securely.
+    // `Receiver` is cloned into a shared `Arc` so all workers can pull from it
+    // without a mutex (crossbeam is MPMC).
     let shared_rx_in = Arc::new(rx_in);
 
     // Map compression level (1-12) to LZ4 acceleration 1..=LZ4_MAX_ACCELERATION
@@ -186,7 +185,7 @@ pub fn compressor(
                         return;
                     }
 
-                    // Get the lock, pull a block and drop the lock immediately.
+                    // Pull the next block from the shared input queue.
                     debug!("Getting a new rx message");
                     let message_opt = {
                         trace!("Pulling the rx queue message");
@@ -247,7 +246,7 @@ pub fn compressor(
                                     // - Ok(>raw_block): The size is the same or bigger, and doesn't worth to compress.
                                     Ok(comp_size) => {
                                         // Use the original data and set the size to the original one
-                                        trace!("Data was no compressed because the size {} is bigger than the original ({})", comp_size, raw_block.len());
+                                        trace!("Data was not compressed because the size {} is bigger than the original ({})", comp_size, raw_block.len());
                                         out_message.data.extend_from_slice(raw_block);
                                         // Setting the block as non compressed and storing the real size.
                                         out_message.compressed[i] = false;
@@ -266,7 +265,7 @@ pub fn compressor(
                                 let padding_needed =
                                     (alignment - (out_message.blocksize[i] as usize % alignment)) % alignment;
 
-                                // If the data doesn't matches the required position, pad the data with zeroes and correct the size.
+                                // If the data does not match the required position, pad the data with zeroes and correct the size.
                                 if padding_needed > 0 {
                                     trace!("Padding the block with {} bytes", padding_needed);
                                     out_message.blocksize[i] += padding_needed as u32;
@@ -382,16 +381,17 @@ pub fn compressor(
 
     // Clone the kill_switch
     let writer_kill_switch = Arc::clone(&kill_switch);
-    // Initialize the writter
+    // Initialize the writer
     let writer_thread = thread::Builder::new()
         .name("Writer".to_string())
         .spawn(move || {
             // Variable to keep the blocks order
             let mut expected_id = 0;
-            // Temporal buffer for the block ordering
-            // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
-            let mut out_of_order_buffer: Vec<Option<OutputChunk>> =
-                std::iter::repeat_with(|| None).take(config.queue_size).collect();
+            // Out-of-order blocks, keyed by their real ID. A `Vec` indexed by
+            // `id % queue_size` is NOT safe: with several workers the ID window
+            // can be wider than `queue_size`, so two live blocks may share a
+            // slot and one gets silently overwritten (corrupt output).
+            let mut out_of_order_buffer: HashMap<usize, OutputChunk> = HashMap::new();
 
             // Variable to know the current header position
             let mut index_pos = 0;
@@ -426,8 +426,13 @@ pub fn compressor(
                             for i in 0..block.blocksize.len() {
                                 trace!("Generating the index entry {}", index_pos);
                                 // Set the position in the index
-                                index_table[index_pos] = (outfile_current_pos >> pos_shift) as u32;
-                                // Update the curren position with the new one
+                                let Ok(entry) = u32::try_from(outfile_current_pos >> pos_shift) else {
+                                    error!("Output position {} is too large for the ZSO index", outfile_current_pos);
+                                    writer_kill_switch.store(true, Ordering::SeqCst);
+                                    return;
+                                };
+                                index_table[index_pos] = entry;
+                                // Update the current position with the new one
                                 outfile_current_pos += block.blocksize[i] as u64;
 
                                 // Set the "compressed" bit
@@ -442,7 +447,7 @@ pub fn compressor(
                             }
 
                             // Check if the next blocks are in the ordering buffer
-                            while let Some(buffered_data) = out_of_order_buffer[expected_id % config.queue_size].take()
+                            while let Some(buffered_data) = out_of_order_buffer.remove(&expected_id)
                             {
                                 debug!("Writing the block {} from the buffer with size {}", expected_id, buffered_data.data.len());
                                 // If the next block was waiting in the buffer, then write it into the file
@@ -460,8 +465,13 @@ pub fn compressor(
                                 for i in 0..buffered_data.blocksize.len() {
                                     trace!("Generating the index entry {}", index_pos);
                                     // Set the position in the index
-                                    index_table[index_pos] = (outfile_current_pos >> pos_shift) as u32;
-                                    // Update the curren position with the new one
+                                    let Ok(entry) = u32::try_from(outfile_current_pos >> pos_shift) else {
+                                        error!("Output position {} is too large for the ZSO index", outfile_current_pos);
+                                        writer_kill_switch.store(true, Ordering::SeqCst);
+                                        return;
+                                    };
+                                    index_table[index_pos] = entry;
+                                    // Update the current position with the new one
                                     outfile_current_pos += buffered_data.blocksize[i] as u64;
 
                                     // Set the "compressed" bit
@@ -480,9 +490,9 @@ pub fn compressor(
                                 "The received block ({}) was not expected right now (expected: {})",
                                 block.id, expected_id
                             );
-                            // If the block doesn't matches the expected block then store it in the ordering buffer.
+                            // If the block does not match the expected block then store it in the ordering buffer.
                             let block_id = block.id;
-                            out_of_order_buffer[block_id % config.queue_size] = Some(block);
+                            out_of_order_buffer.insert(block_id, block);
                         }
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
@@ -498,7 +508,12 @@ pub fn compressor(
             }
 
             // Set the last block position as EOF
-            index_table[index_pos] = (outfile_current_pos >> pos_shift) as u32;
+            let Ok(entry) = u32::try_from(outfile_current_pos >> pos_shift) else {
+                error!("Output position {} is too large for the ZSO index", outfile_current_pos);
+                writer_kill_switch.store(true, Ordering::SeqCst);
+                return;
+            };
+            index_table[index_pos] = entry;
 
             // Rewind to the index position
             if let Err(e) = output_file.seek(SeekFrom::Start(24)) {
@@ -591,7 +606,7 @@ pub fn compressor(
         ));
     }
 
-    info!("File compressed succesfully!");
+    info!("File compressed successfully!");
 
     Ok(())
 }

@@ -6,6 +6,7 @@ use super::types::{
 use super::utils::{padding_calculator, u8_from_disk_to_u32};
 use log::{debug, error, info, trace};
 use lzzzz::lz4;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
@@ -38,9 +39,11 @@ fn decompress_padded_block(
 /// alignment padding, so the size cannot be taken from the index alone.
 fn expected_block_size(original_size: u64, block_size: u32, block_index: usize) -> usize {
     let block_offset = (block_index as u64).saturating_mul(block_size as u64);
-    original_size
+    let size = original_size
         .saturating_sub(block_offset)
-        .min(block_size as u64) as usize
+        .min(block_size as u64);
+    // `size <= block_size (u32)`, so this is lossless on 32/64-bit.
+    usize::try_from(size).unwrap_or(usize::MAX)
 }
 
 pub fn decompressor(
@@ -216,7 +219,7 @@ pub fn decompressor(
 
         if real_file_size != index_calculated_size && real_file_size != rounded_size {
             return Err(anyhow::anyhow!(
-                "The file size doesn't matches the expected size in the index table: must be ({}) or the HDL fix size ({}): got {}",
+                "The file size does not match the expected size in the index table: must be ({}) or the HDL fix size ({}): got {}",
                 index_calculated_size,
                 rounded_size,
                 real_file_size
@@ -237,7 +240,7 @@ pub fn decompressor(
 
     // Shared progress reporter (single implementation; see `progress.rs`).
     let total_blocks = index_table.len() - 1;
-    let progress_guard = ProgressGuard::spawn(total_blocks).map_err(|e| {
+    let progress_guard = ProgressGuard::spawn(total_blocks, config.quiet).map_err(|e| {
         kill_switch.store(true, Ordering::SeqCst);
         anyhow::Error::msg(format!(
             "There was an error creating the reporter thread: {e}"
@@ -261,8 +264,8 @@ pub fn decompressor(
     let (tx_in, rx_in) = crossbeam_channel::bounded::<OutputChunk>(config.queue_size);
     let (tx_out, rx_out) = crossbeam_channel::bounded::<OutputChunk>(config.queue_size);
 
-    // Protect the rx_in with a mutex to allow multiple workers to read from it.
-    // Arc (Atomic Reference Counting) allows to share it between threads securely.
+    // `Receiver` is cloned into a shared `Arc` so all workers can pull from it
+    // without a mutex (crossbeam is MPMC).
     let shared_rx_in = Arc::new(rx_in);
 
     // Initialize the workers (compression threads)
@@ -312,7 +315,8 @@ pub fn decompressor(
                         start_block: message.start_block,
                         compressed: Vec::new(),
                         blocksize: Vec::new(),
-                        data: Vec::new(),
+                        // Decompressed data is never larger than the stored data.
+                        data: Vec::with_capacity(message.data.len()),
                     };
                     let mut current_data_offset: usize = 0;
 
@@ -465,7 +469,7 @@ pub fn decompressor(
                         queue_max_blocks
                     }
                 };
-                debug!("Number of blocks that can be readed: {}", readable_blocks);
+                debug!("Number of blocks that can be read: {}", readable_blocks);
 
                 // Read the max number of blocks that fits the buffers
                 debug!(
@@ -535,17 +539,15 @@ pub fn decompressor(
 
     // Clone the kill_switch
     let writer_kill_switch = Arc::clone(&kill_switch);
-    // Initialize the writter
+    // Initialize the writer
     let writer_thread = thread::Builder::new()
         .name("Writer".to_string())
         .spawn(move || {
             // Variable to keep the blocks order
             let mut expected_id = 0;
-            // Temporal buffer for the block ordering
-            // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
-            let queue_size = config.queue_size;
-            let mut out_of_order_buffer: Vec<Option<OutputChunk>> =
-                std::iter::repeat_with(|| None).take(queue_size).collect();
+            // Out-of-order blocks keyed by real ID (see compressor): a ring
+            // buffer indexed by `id % queue_size` can overwrite a live block.
+            let mut out_of_order_buffer: HashMap<usize, OutputChunk> = HashMap::new();
 
             // The loop works until all the workers tx_out are closed, pausing when there is no data.
             loop {
@@ -573,8 +575,7 @@ pub fn decompressor(
                             expected_id += 1;
 
                             // Check if the next blocks are in the ordering buffer
-                            while let Some(buffered_data) =
-                                out_of_order_buffer[expected_id % queue_size].take()
+                            while let Some(buffered_data) = out_of_order_buffer.remove(&expected_id)
                             {
                                 debug!(
                                     "Writing {} bytes from the block {} from the buffer",
@@ -597,9 +598,9 @@ pub fn decompressor(
                                 "The received block ({}) was not expected right now (expected: {})",
                                 block.id, expected_id
                             );
-                            // If the block doesn't matches the expected block then store it in the ordering buffer.
+                            // If the block does not match the expected block then store it in the ordering buffer.
                             let block_id = block.id;
-                            out_of_order_buffer[block_id % queue_size] = Some(block);
+                            out_of_order_buffer.insert(block_id, block);
                         }
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
@@ -674,7 +675,7 @@ pub fn decompressor(
         ));
     }
 
-    info!("File decompressed succesfully!");
+    info!("File decompressed successfully!");
 
     Ok(())
 }

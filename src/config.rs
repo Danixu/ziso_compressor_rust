@@ -11,6 +11,7 @@ pub struct CompressConfig {
     pub threads: usize,
     pub hdl_fix: bool,
     pub queue_size: usize,
+    pub quiet: bool,
 }
 
 /// Decompressor needs this subset.
@@ -18,6 +19,7 @@ pub struct CompressConfig {
 pub struct DecompressConfig {
     pub threads: usize,
     pub queue_size: usize,
+    pub quiet: bool,
 }
 
 impl CompressConfig {
@@ -29,6 +31,7 @@ impl CompressConfig {
             threads: args.threads,
             hdl_fix: args.hdl_fix,
             queue_size: args.queue_size,
+            quiet: args.quiet,
         }
     }
 }
@@ -38,6 +41,7 @@ impl DecompressConfig {
         Self {
             threads: args.threads,
             queue_size: args.queue_size,
+            quiet: args.quiet,
         }
     }
 }
