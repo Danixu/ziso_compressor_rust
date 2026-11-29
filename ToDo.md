@@ -118,7 +118,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
   - `start_block`. compressor `tx_in` `InputChunk` + `OutputChunk.start_block=0`. decompressor `tx_in` `OutputChunk`. 
 - [x] **Unify comment/log language**
   - **`ToDo.md` translated to English.** Comments/logs still mixed; typos (`succesfully`, `Writting`, `writter`, `alignement`, `curren`, `readed`, `doesn't matches`, `no compressed`) to fix. `README` in English. 
-- [ ] **Fix `README.md` `******`** — not done. 
+- [x] **Fix `README.md` `******`** — removed stray `******` after `ziso [OPTIONS] <INPUT> [OUTPUT]` and `### Arguments`. 
 - [ ] **`#[derive(Debug)] MessageBlock` + `#![deny(unsafe_code)]`** — `Debug` not; `unsafe` `libc`, `unsafe extern`, `lzzzz`, so `deny(unsafe_code)` not. 
 
 ---
