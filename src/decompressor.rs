@@ -65,21 +65,79 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         return Err("The input file is not a valid ZSO file (invalid magic string)".to_string());
     }
 
+    // Header validation (ZSO v1).
+    let header_size = u32::from_le_bytes(
+        header[4..8]
+            .try_into()
+            .map_err(|_| "Invalid ZSO header".to_string())?,
+    );
+    if header_size != 24 {
+        return Err(format!(
+            "Invalid ZSO header size: expected 24, got {}",
+            header_size
+        ));
+    }
+
+    let version = header[20];
+    if version != 1 {
+        return Err(format!(
+            "Unsupported ZSO format version: expected 1, got {}",
+            version
+        ));
+    }
+
     // Get the original file size, block size and alignment
-    let original_size = u64::from_le_bytes(header[8..16].try_into().unwrap());
-    let block_size = u32::from_le_bytes(header[16..20].try_into().unwrap());
+    let original_size = u64::from_le_bytes(
+        header[8..16]
+            .try_into()
+            .map_err(|_| "Invalid ZSO header".to_string())?,
+    );
+    let block_size = u32::from_le_bytes(
+        header[16..20]
+            .try_into()
+            .map_err(|_| "Invalid ZSO header".to_string())?,
+    );
     let pos_shift = header[21];
     debug!("Original size: {}", original_size);
     debug!("Block size: {}", block_size);
     debug!("Position shift: {}", pos_shift);
 
-    // Determine the original blocks count
-    let blocks_count = (original_size + (block_size as u64 - 1)) / block_size as u64;
+    // `block_size == 0` would cause a division by zero; `pos_shift > 4` is not
+    // valid for ZSO v1 and would make shifts/alignment invalid.
+    if block_size == 0 {
+        return Err("Invalid ZSO block size: 0".to_string());
+    }
+    if pos_shift > 4 {
+        return Err(format!("Invalid ZSO position shift: {}", pos_shift));
+    }
+
+    let real_file_size = input_metadata.len();
+
+    // Determine the original blocks count. `div_ceil` avoids `original_size +
+    // block_size - 1` overflowing; `original_size == 0` -> 0 blocks.
+    let blocks_count = original_size.div_ceil(block_size as u64);
     debug!("Blocks count: {}", blocks_count);
 
-    // Read the index table
+    // Read the index table. Bound `blocks_count` by the actual file size so a
+    // corrupt `original_size` cannot trigger a huge allocation, and check all
+    // arithmetic for overflow.
     debug!("Reading the index table");
-    let index_table_raw_size = ((blocks_count + 1) * 4) as usize;
+    let index_table_raw_size: usize = blocks_count
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(4))
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| "Invalid ZSO index table size".to_string())?;
+    if 24u64
+        .checked_add(index_table_raw_size as u64)
+        .map(|end| end > real_file_size)
+        .unwrap_or(true)
+    {
+        return Err(format!(
+            "Index table does not fit in the file: {} index bytes + 24 header > {} file size",
+            index_table_raw_size, real_file_size
+        ));
+    }
+
     let mut index_table_bytes = vec![0u8; index_table_raw_size];
     input_file
         .read_exact(&mut index_table_bytes)
@@ -88,6 +146,27 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     let index_table: Vec<u32> = u8_from_disk_to_u32(&index_table_bytes);
     if index_table.is_empty() {
         return Err("Index table is empty".to_string());
+    }
+
+    // Index integrity: entries are monotonic positions (`pos >> pos_shift`,
+    // bit 31 = uncompressed), stored sizes are `end - start`, and a stored
+    // block is at most `block_size` plus alignment padding.
+    {
+        let alignment = 1u64 << pos_shift;
+        for window in index_table.windows(2) {
+            let start = (window[0] & INDEX_POSITION_MASK) as u64;
+            let end = (window[1] & INDEX_POSITION_MASK) as u64;
+            if end < start {
+                return Err(format!("Non-monotonic index table: {} then {}", start, end));
+            }
+            let stored_size = (end - start) << pos_shift;
+            if stored_size > block_size as u64 + alignment {
+                return Err(format!(
+                    "Invalid index table: block stored size {} exceeds block_size {} + alignment {}",
+                    stored_size, block_size, alignment
+                ));
+            }
+        }
     }
 
     // Verify the index table integrity
@@ -99,9 +178,6 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         "Current position after reading the index table: {}",
         current_pos
     );
-    let real_file_size = input_metadata.len();
-    debug!("Real input file size: {}", real_file_size);
-
     // Calculate the padding to ensure that the compressed data starts at the correct alignment
     current_pos = padding_calculator(pos_shift, current_pos);
 
@@ -207,8 +283,10 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         })?;
 
     // We get the max number of blocks to read. In case that they are uncompressed, will almost fit the buffer.
-    // Will keep the size under control in the output buffer
-    let queue_max_blocks: usize = QUEUE_TRANSFER_SIZE / args.block_size as usize;
+    // Will keep the size under control in the output buffer. Use the block size
+    // from the ZSO header, not the CLI `--block-size`. At least one block per
+    // message, or the reader would loop forever.
+    let queue_max_blocks: usize = (QUEUE_TRANSFER_SIZE / block_size as usize).max(1);
 
     // Stored blocks are padded with zeroes up to this alignment.
     let alignment = 1usize

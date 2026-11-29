@@ -80,7 +80,18 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let output_file = open_output_file(&output_filename)?;
 
     // Print operation info
-    print_operation_info(&args, &input_filename, &output_filename, compressed);
+    let displayed_block_size = if compressed {
+        peek_zso_block_size(&mut input_file)?
+    } else {
+        args.block_size
+    };
+    print_operation_info(
+        &args,
+        &input_filename,
+        &output_filename,
+        compressed,
+        displayed_block_size,
+    );
 
     // Execute compression or decompression
     if compressed {
@@ -173,11 +184,30 @@ fn open_output_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Erro
         .map_err(|e| format!("Cannot open output file {:?}: {}", filename, e).into())
 }
 
-fn print_operation_info(args: &Args, input: &PathBuf, output: &PathBuf, compressed: bool) {
+/// Reads the `block_size` field (offset 16) from a ZSO header without consuming
+/// the stream, so it can be reported accurately. The stream is rewound.
+fn peek_zso_block_size(file: &mut File) -> Result<u32, Box<dyn std::error::Error>> {
+    let mut buf = [0u8; 4];
+    file.seek(std::io::SeekFrom::Start(16))
+        .map_err(|e| format!("Cannot seek to read block size: {e}"))?;
+    file.read_exact(&mut buf)
+        .map_err(|e| format!("Cannot read block size: {e}"))?;
+    file.seek(std::io::SeekFrom::Start(0))
+        .map_err(|e| format!("Cannot rewind the input file: {e}"))?;
+    Ok(u32::from_le_bytes(buf))
+}
+
+fn print_operation_info(
+    args: &Args,
+    input: &PathBuf,
+    output: &PathBuf,
+    compressed: bool,
+    block_size: u32,
+) {
     info!("Source: {:?}", input);
     info!("Destination: {:?}", output);
     info!("Force overwrite: {}", args.force);
-    info!("Block size: {} bytes", args.block_size);
+    info!("Block size: {} bytes", block_size);
     info!("Number of threads: {}", args.threads);
     info!("HDL fix: {}", args.hdl_fix);
 

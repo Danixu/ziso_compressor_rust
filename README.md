@@ -185,6 +185,8 @@ Bugfix release. No output format changes; previously-valid files are unaffected.
 - **Fix `--threads 0` hanging or producing invalid output**: `threads` must be `>= 1` (clap `value_parser`, plus a guard before any worker is started).
 - **Fix panics when thread creation fails**: `thread::Builder::spawn(...).map_err(...)?` for worker/reader/writer/reporter threads; removed `is_err()` + `unwrap()`; `reporter_thread.join()` no longer `unwrap()`. (The reporter thread now uses `thread::Builder`, since `thread::spawn` panics if the OS cannot create a thread.)
 - **Fix writer errors not being propagated**: activate `kill_switch` on failure to rewind/write the index, `HDL` seek/padding write, and `flush` (compressor + decompressor); the final `kill_switch` check returns `Err`; a failed header `write_all` is propagated (`let _` removed). `kill_switch` is checked before printing success.
+- **Use ZSO header block size for the decompressor queue** (P1): `queue_max_blocks` uses `block_size` from the header, not CLI `--block-size`, with `.max(1)`; `print_operation_info` reports the real block size for decompression (`peek_zso_block_size`). 
+- **Validate ZSO header** (P1): `header_size==24`, `version==1`, `block_size != 0`, `pos_shift <= 4`, `original_size` cannot cause `original_size + block_size - 1` overflow or a huge index allocation (`blocks_count` bounded by file size, checked arithmetic), index entries are monotonic, stored size `<= block_size + alignment`, `try_into` errors are not `unwrap()`. `blocks_count` uses `div_ceil`.
 - Add regression tests (`tests/`, unit tests) and run `cargo fmt`/`clippy`.
 
 ### 1.0.0

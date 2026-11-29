@@ -70,19 +70,24 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
 
 ## P1 — Robustez y correctitud
 
-- [ ] **Validar la cabecera ZSO** — `src/decompressor.rs:37-45,50,82-97`
+- [x] **Validar la cabecera ZSO** — `src/decompressor.rs`
   - `block_size == 0` → división por cero.
   - `pos_shift > 31` → shift inválido.
   - `original_size` enorme → reserva de índice enorme (OOM).
   - Índice no monótono → `ending - starting` underflow/panic.
   - `blocksize` mayor que `data.len()` → slice panic.
-  - Validar: `header_size == 24`, `version == 1`, `block_size` en rango y múltiplo de 2048, `pos_shift <= 4`, `blocks_count` acotado por el tamaño del archivo, entradas monótonas y diferencias `<= block_size + alignment`.
-  - Añadir fuzzing del parser.
+  - **Hecho**: validar `header_size == 24`, `version == 1`, `block_size != 0`, `pos_shift <= 4`; `blocks_count = original_size.div_ceil(block_size)` (sin `original_size + block_size - 1` overflow; `original_size==0`→0); `index_table_raw_size` con `checked_add`/`checked_mul`/`usize::try_from` y acotado a `24 + raw <= real_file_size` (no OOM); `try_into().unwrap()` → `map_err`; `padding_calculator`+`checked_shl`; índice monótono (`end >= start`) y `stored_size <= block_size + alignment`; `kill_switch` + el chequeo `data_end > message.data.len()` existente cubre `blocksize` > `data.len()`.
+  - No se exige aún `block_size` múltiplo de 2048 (es el todo P1 aparte "Validar `--block-size` múltiplo de 2048", y `--block-size` CLI tampoco; no romper salida propia).
+  - **Test**: `tests/zso_header_validation.rs` (baseline válido + rechazo `header_size`, `version`, `block_size==0`, `pos_shift>4`, `original_size=u64::MAX`, no monótono).
+  - **Fuzzing**: pendiente `cargo-fuzz` (no se añade ahora).
+  - **Hallazgo**: `block_size` múltiplo de 2048 no se valida; **magic**: `main::is_compressed_file` manda a *comprimir* lo que no sea `ZISO`; un `.zso` con magic inválido no llega a `decompressor`. Ver P1 "Validar `--block-size` múltiplo de 2048" y P1 "Detección de tipo solo por magic".
+  - Changelog: `README.md` 1.0.1. (El `blocksize > data.len()` queda reforzado por la validación de monótono + `data_end` check del worker.)
 
-- [ ] **El descompresor usa el `--block-size` de la CLI en vez del header** — `src/decompressor.rs:163`
+- [x] **El descompresor usa el `--block-size` de la CLI en vez del header** — `src/decompressor.rs`
   - Si el ZSO se creó con `--block-size 131072` y se descomprime sin el flag, `queue_max_blocks=1024` → mensajes de hasta 128 MB y picos de RAM (medido: 270 MB de RSS para un archivo de 256 MB).
-  - Arreglo: usar el `block_size` leído de la cabecera.
-  - Revisar `print_operation_info` (`src/main.rs:145`): muestra el block size de la CLI, no el real.
+  - **Hecho**: `queue_max_blocks = (QUEUE_TRANSFER_SIZE / block_size).max(1)` con `block_size` de la cabecera (no `args.block_size`); `.max(1)` evita `0` (loop infinito).
+  - `print_operation_info` (`src/main.rs`): muestra el `block_size` real; `peek_zso_block_size` lee `offset 16` del header y rebobina. 
+  - No hay test que mida RSS; se comprueba la lógica + que la descompresión sin `--block-size` funciona. Changelog `README.md` 1.0.1.
 
 - [ ] **Posible deadlock en errores** — `src/compressor.rs:172,209-214,374,572`; `src/decompressor.rs:172,211,366,480`
   - `shared_rx_in` sigue vivo en el hilo principal mientras se hace `join` del reader; si todos los workers mueren y el reader está bloqueado en `tx_in.send`, el `Receiver` nunca se libera y el `join` espera para siempre.
@@ -95,8 +100,9 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - No se detiene en returns tempranos.
   - Arreglo: extraer un `Progress` común (valorar `indicatif`), proteger totales y usar `let _ =` en el flush.
 
-- [ ] **`let _ = output_file.write_all(&header)`** — `src/compressor.rs:73`
+- [x] **`let _ = output_file.write_all(&header)`** — `src/compressor.rs`
   - Ignora errores de escritura de la cabecera.
+  - **Hecho** en P0 #8: `output_file.write_all(&header).map_err(...)?`. Changelog `README.md` 1.0.1.
 
 - [ ] **Archivo de salida parcial si falla la operación**
   - No hay limpieza ni rename atómico.
