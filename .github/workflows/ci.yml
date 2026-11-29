@@ -2,7 +2,11 @@ name: CI
 
 on:
   push:
+    # PR branches are already covered by `pull_request`; without this filter a
+    # push to an open PR ran CI twice (push + synchronize).
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:

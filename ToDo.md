@@ -141,7 +141,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 
 - [x] **Add tests** — 16 integration suites + unit tests in `utils.rs`, `types.rs`, `progress.rs`, `decompressor.rs`; `criterion` bench; deterministic `tests/fuzz_decompressor.rs` (no `cargo-fuzz`); `#[ignore]` >2 GB test; new `tests/reorder_corruption.rs` and `tests/ux_options.rs`.
 
-- [x] **Add `ci.yml`** — `fmt --check`, `clippy --all-targets -D warnings`, `test`, `build --release`, cache. No `cargo-fuzz` needed.
+- [x] **Add `ci.yml`** — `fmt --check`, `clippy --all-targets -D warnings`, `test`, `build --release`, cache. Triggers: `pull_request`, `push` only on `main` (avoids duplicate runs on PR branches), `workflow_dispatch`. No `cargo-fuzz` needed.
 
 - [x] **Resolve clippy warnings** — `cargo clippy --all-targets -- -D warnings` green on 1.94; code also fixed for the 1.100 lints that broke CI (`useless_borrows_in_formatting`, `chunks_exact_to_as_chunks`).
 

@@ -202,6 +202,7 @@ Apache License 2.0
 
 Bugfix release. No output format changes; previously-valid files are unaffected.
 
+- Avoid duplicate CI runs: `push` is now limited to `main`; PR branches are covered by `pull_request` alone, and `workflow_dispatch` allows manual runs.
 - Clarify the `>8 GB` ToDo item: it is a missing automated test, not a size limit. With `pos_shift` up to 4 the ZSO index supports roughly 32 GiB; the checked cast only rejects positions beyond that.
 - **Fix CI clippy failure on Rust 1.100** (P3): removed redundant `&` in three `trace!` calls (`useless_borrows_in_formatting`) and replaced `chunks_exact(4)` with `as_chunks::<4>()` (`chunks_exact_to_as_chunks`). The local 1.94 toolchain did not report these new lints.
 - **Corrected the MUSL runtime claim** (P2 #8): re-benchmarked with the current code. MUSL is ~2% faster on `--nohc`, equal on HC level 9 and decompression, but roughly **1.6–2.5x slower at the default HC level 12** (musl's `memcpy` in LZ4HC's optimal parser). The old "12x" was `cargo build` time, not runtime.
