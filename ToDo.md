@@ -130,7 +130,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 - [x] **Resolve clippy warnings** — `cargo clippy --fix`, `cargo clippy --all-targets -- -D warnings` green.
 - [x] **Complete `Cargo.toml`** — `rust-version`, `repository`, `readme`, `keywords`, `categories`, `[profile.release]` (`lto`,`codegen-units`,`strip`), `rust-toolchain.toml`.
 - [x] **Review `.github/workflows/release.yml`** — `softprops/action-gh-release@v2`. `macos-26`/`macos-26-intel` not verifiable offline; SHA pinning, checksums, macOS signing not added; release tests run via `ci.yml`.
-- [~] **New UX options** — `--quiet`/`-q` added. `--verify`, `--check` not. (Ctrl+C `.tmp` cleanup done; `ctrlc` crate not needed.) 
+- [x] **New UX options** — `--quiet`/`-q`, `--check`, `--verify`. `--verify`: decompress produced `.zso` to throwaway + byte-compare; `--check`: validate ZSO without extracting. (Ctrl+C `.tmp` cleanup done; `ctrlc` crate not needed.) 
 
 ---
 

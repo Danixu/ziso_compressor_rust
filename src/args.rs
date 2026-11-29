@@ -35,9 +35,17 @@ pub struct Args {
     #[arg(long, default_value_t = 2048, value_parser = parse_block_size)]
     pub block_size: u32,
 
-    /// Quiet: only errors (suppress info/progress). [P3 new UX]
-    #[arg(short='q', long, default_value_t = false)]
+    /// Quiet: only errors (suppress info/progress).
+    #[arg(short = 'q', long, default_value_t = false)]
     pub quiet: bool,
+
+    /// `--check`: validate a ZSO without extracting. Implies decompression source.
+    #[arg(long, default_value_t = false)]
+    pub check: bool,
+
+    /// `--verify`: after (de)compressing, decompress to a temp and compare bytes.
+    #[arg(long, default_value_t = false)]
+    pub verify: bool,
 
     /// HDL Fix to avoid a bug in the hdl_dump
     #[arg(long, default_value_t = false)]

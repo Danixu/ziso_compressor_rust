@@ -73,6 +73,22 @@ fn run(args: Args) -> anyhow::Result<()> {
     // empty input and rewinds; a forced `--decompress` still requires a valid
     // ZSO (checked by `decompressor`).
     let auto_compressed = is_compressed_file(&mut input_file)?;
+
+    // `--check`: validate a ZSO without extracting. Run `decompressor` into a
+    // throwaway temp file on the same filesystem, then remove it. No real
+    // output is produced; success means the ZSO parsed + all blocks decoded.
+    if args.check {
+        if !auto_compressed {
+            return Err(anyhow::anyhow!("--check requires a ZSO (`.zso`) input"));
+        }
+        let tmp = temp_sibling_path(&input_filename);
+        // reuse `decompressor` (which validates header + index + blocks)
+        let tmp_file = open_output_file(&tmp)?;
+        let res = decompressor(DecompressConfig::from_args(&args), input_file, tmp_file);
+        let _ = std::fs::remove_file(&tmp);
+        return res.map(|_| ());
+    }
+
     let compressed = if args.decompress {
         true
     } else if args.compress {
@@ -141,12 +157,87 @@ fn run(args: Args) -> anyhow::Result<()> {
         Ok(()) => {
             set_temp_cleanup(None);
             sync_and_rename(&temp_filename, &output_filename)?;
+
+            // `--verify` ("descomprimir y comparar"): for compression, decompress
+            // the produced `.zso` to a throwaway sibling and byte-compare with
+            // `input_filename`. No extra output is left.
+            if args.verify {
+                verify_roundtrip(&args, compressed, &input_filename, &output_filename)?;
+            }
             Ok(())
         }
         Err(e) => {
             set_temp_cleanup(None);
             let _ = std::fs::remove_file(&temp_filename);
             Err(anyhow::Error::msg(e.to_string()))
+        }
+    }
+}
+
+/// `--verify`. If `compressed` (input was a ZSO -> `.iso`), nothing extra here;
+/// the inverse check would be re-compressing. For **compression**, decompress
+/// `output_filename` to a throwaway sibling and byte-compare with `input_filename`.
+fn verify_roundtrip(
+    args: &Args,
+    compressed: bool,
+    input_filename: &Path,
+    output_filename: &Path,
+) -> anyhow::Result<()> {
+    if compressed {
+        return Ok(());
+    }
+
+    let restored = output_filename.with_extension("verify-tmp");
+    let restored_file = open_output_file(&restored)?;
+    let zso_file = File::open(output_filename)
+        .map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", output_filename, e)))?;
+
+    let result = decompressor(DecompressConfig::from_args(args), zso_file, restored_file);
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&restored);
+        return Err(e);
+    }
+
+    let cmp = compare_files(input_filename, &restored);
+    let _ = std::fs::remove_file(&restored);
+    cmp
+}
+
+/// Byte-compare two files in chunks; also checks sizes. No huge allocations.
+fn compare_files(a: &Path, b: &Path) -> anyhow::Result<()> {
+    use std::io::Read;
+
+    let mut fa =
+        File::open(a).map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", a, e)))?;
+    let mut fb =
+        File::open(b).map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", b, e)))?;
+
+    if fa.metadata().ok().map(|m| m.len()) != fb.metadata().ok().map(|m| m.len()) {
+        return Err(anyhow::anyhow!(
+            "verify failed: size mismatch {:?} vs {:?}",
+            a,
+            b
+        ));
+    }
+
+    let mut ba = [0u8; 64 * 1024];
+    let mut bb = [0u8; 64 * 1024];
+    loop {
+        let na = fa
+            .read(&mut ba)
+            .map_err(|e| anyhow::Error::msg(format!("read {:?}: {}", a, e)))?;
+        let nb = fb
+            .read(&mut bb)
+            .map_err(|e| anyhow::Error::msg(format!("read {:?}: {}", b, e)))?;
+        if na != nb || ba[..na] != bb[..nb] {
+            return Err(anyhow::anyhow!(
+                "verify failed: content mismatch {:?} vs {:?}",
+                a,
+                b
+            ));
+        }
+        if na == 0 {
+            return Ok(());
         }
     }
 }
