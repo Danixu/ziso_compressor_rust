@@ -11,7 +11,7 @@ use decompressor::decompressor;
 use log::{debug, info, trace};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 use types::LZ4_MAX_ACCELERATION;
 
@@ -45,6 +45,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     debug!("Getting the program arguments");
 
+    // Reject `--threads 0` (clap already does for the CLI, but `run` can be
+    // called with a hand-built `Args`): 0 workers would hang or produce
+    // invalid output.
+    if args.threads == 0 {
+        return Err("The number of threads must be at least 1".into());
+    }
+
     // Validate and open input file
     let input_filename = args.input.clone();
     debug!("Input file: {:?}", input_filename);
@@ -61,6 +68,10 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .unwrap_or_else(|| input_filename.with_extension(if compressed { "iso" } else { "zso" }));
     debug!("Output file: {:?}", output_filename);
+
+    // Never overwrite the input itself. `open_output_file` truncates, and a
+    // `--force` would otherwise destroy the source before it is fully read.
+    ensure_distinct_files(&input_filename, &output_filename)?;
 
     // Validate output file
     validate_output_file(&output_filename, args.force)?;
@@ -125,6 +136,30 @@ fn validate_output_file(filename: &PathBuf, force: bool) -> Result<(), Box<dyn s
     }
 
     Ok(())
+}
+
+/// Rejects `input == output`. Output is opened with `truncate`, so without this
+/// check the source would be wiped before it is read.
+fn ensure_distinct_files(input: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if paths_refer_to_same_file(input, output) {
+        return Err(format!(
+            "Input and output refer to the same file ({:?}); refusing to overwrite the input.",
+            input
+        )
+        .into());
+    }
+
+    Ok(())
+}
+
+fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+    canonical_or_raw(a) == canonical_or_raw(b)
+}
+
+/// Canonicalizes an existing path; falls back to the literal path when it does
+/// not exist yet (e.g. an output file that hasn't been created).
+fn canonical_or_raw(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn open_output_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Error>> {

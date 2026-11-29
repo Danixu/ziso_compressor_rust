@@ -35,16 +35,20 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - **Hecho**: `padding_calculator(pos_shift, position) = position.div_ceil(1 << pos_shift) * (1 << pos_shift)` con `1u64.checked_shl(pos_shift)`; shift inválido (>=64) devuelve `position`. Se usa para el inicio de datos en el compresor (`compressor.rs`) y para saltar el hueco de alineación antes de leer los datos en el descompresor (`decompressor.rs`, `seek(SeekFrom::Start(current_pos))`, que es lo que realmente corregía el desalineado tras arreglar `padding_calculator`).
   - **Tests**: unitarios `padding_calculator_aligns_to_power_of_two`, `padding_calculator_result_is_aligned` (`pos_shift` 0..4), `padding_calculator_invalid_shift_does_not_panic`; `tests/high_pos_shift.rs` (hueco de alineación real); repro verificada con ISO sparse de 8.589.938.688 B (sin `file size doesn't match`, `.zso` cuadra con el índice, roundtrip `cmp` idéntico).
 
-- [ ] **Entrada == salida destruye el archivo de entrada** — `src/main.rs:52-69`
+- [x] **Entrada == salida destruye el archivo de entrada** — `src/main.rs`
   - No se comparan las rutas; con `--force` se trunca el input antes de leerlo.
   - Reproducido: `ziso same.iso same.iso --force` → 8 MB → 45 B y panic `index out of bounds: the len is 1 but the index is 1`.
-  - Arreglo: canonicalizar y rechazar igualdad; escribir a `.tmp` y renombrar al final.
-  - Test: mismo path con y sin `--force` → error claro y archivo intacto.
+  - **Hecho**: `ensure_distinct_files` canonicaliza (`std::fs::canonicalize`, con fallback a ruta literal si la salida aún no existe) entrada y salida y rechaza si se refieren al mismo archivo, **antes** de `open_output_file` (truncate); vale con y sin `--force`. 
+  - La parte de escribir a `.tmp` + `sync_all` + renombrar atómico se deja en **P1 "Archivo de salida parcial si falla la operación"** (el bug P0 concreto —no destruir el input— queda resuelto aquí).
+  - **Tests**: `tests/input_output_same_path.rs` (mismo path con/sin `--force`, y misma ruta con grafía distinta `./in.iso`; error claro + archivo intacto); reproducción real 8 MB `--force`.
+  - Changelog: `README.md` 1.0.1.
 
-- [ ] **`--threads 0` cuelga o genera salida inválida** — `src/args.rs:19-20`
+- [x] **`--threads 0` cuelga o genera salida inválida** — `src/args.rs`
   - Sin workers, la cola se llena y el reader queda bloqueado en `tx_in.send`; con archivos <64 MB termina sin datos y dice "success".
   - Reproducido: 150 MB con `-t 0` → timeout (código 124).
-  - Arreglo: `range(1..)` en clap o validar antes de arrancar.
+  - **Hecho**: `--threads` exige `>= 1`. `value_parser = parse_threads` (clap) rechaza `0`/no-numérico antes de arrancar; `run` re-valida `args.threads == 0`. (La sugerencia `range(1..)` no es directa porque `clap::value_parser!(usize)` devuelve `_AnonymousValueParser`.)
+  - **Tests**: `tests/threads_zero.rs` (`--threads 0`/`-t 0` en compresión y descompresión → error + sin salida; `--threads 1` funciona).
+  - Changelog: `README.md` 1.0.1.
 
 - [ ] **Panics si falla la creación de hilos** — `src/compressor.rs:333,572,588`; `src/decompressor.rs:288,480,504`
   - Se hace `is_err()` y luego `unwrap()`; si `spawn` falla, el programa paniquea.

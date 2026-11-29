@@ -16,7 +16,10 @@ pub struct Args {
     pub force: bool,
 
     /// Threads number used to compress, by default the CPU cores.
-    #[arg(short = 't', long, default_value_t = default_threads())]
+    ///
+    /// At least 1: with 0 workers the reader would block forever on a full
+    /// queue (or emit empty output and "succeed").
+    #[arg(short = 't', long, default_value_t = default_threads(), value_parser = parse_threads)]
     pub threads: usize,
 
     /// LZ4 compression level (1-12)
@@ -41,4 +44,17 @@ pub fn default_threads() -> usize {
     thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
+}
+
+/// Clap value parser: `--threads` must be a number `>= 1`.
+fn parse_threads(value: &str) -> Result<usize, String> {
+    let threads: usize = value
+        .parse()
+        .map_err(|_| format!("'{value}' is not a valid number of threads"))?;
+
+    if threads == 0 {
+        return Err("must be at least 1 thread".to_string());
+    }
+
+    Ok(threads)
 }

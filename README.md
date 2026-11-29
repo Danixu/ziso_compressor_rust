@@ -172,6 +172,19 @@ Apache License 2.0
 
 ## Changelog
 
+### 1.0.1
+
+Bugfix release. No output format changes; previously-valid files are unaffected.
+
+- **Fix `--hdl-fix`**: pad at the end of the data instead of at `24 + index_size`, which overwrote block 0. Seek to `outfile_current_pos`, pad `(2048 - pos % 2048) % 2048`, propagate seek/write errors.
+- **Fix reading files whose first block is stored uncompressed**: mask index bit 31. Added `INDEX_UNCOMPRESSED_FLAG` (`0x80000000`) and `INDEX_POSITION_MASK` (`0x7FFFFFFF`).
+- **Fix files >2 GB**: alignment padding on stored blocks (including a raw last block) no longer leaks into the output; emit only `min(block_size, original_size - i*block_size)`. `decompress_partial` retries possible real compressed sizes for padded compressed blocks.
+- **Fix `padding_calculator`**: align to `1 << pos_shift`, not `pos_shift`; invalid shift no longer panics.
+- **Fix decompressor not seeking to compressed-data start** after the index, which misaligned every read when `pos_shift=3/4`.
+- **Fix `input == output` destroying the input**: canonicalize input and output and reject when they refer to the same file, before truncating output (with or without `--force`).
+- **Fix `--threads 0` hanging or producing invalid output**: `threads` must be `>= 1` (clap `value_parser`, plus a guard before any worker is started).
+- Add regression tests (`tests/`, unit tests) and run `cargo fmt`/`clippy`.
+
 ### 1.0.0
 
 - Initial release of `ziso`.
