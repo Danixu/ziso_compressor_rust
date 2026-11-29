@@ -1,5 +1,7 @@
 use super::args::Args;
-use super::types::{LZ4_MAX_ACCELERATION, MessageBlock, QUEUE_SIZE, QUEUE_TRANSFER_SIZE};
+use super::types::{
+    INDEX_UNCOMPRESSED_FLAG, LZ4_MAX_ACCELERATION, MessageBlock, QUEUE_SIZE, QUEUE_TRANSFER_SIZE,
+};
 use super::utils::{padding_calculator, u32_to_disk_u8};
 use log::{debug, error, info, trace};
 use lzzzz::{lz4, lz4_hc};
@@ -226,6 +228,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                             debug!("Processing {} blocks", blocks_number);
                             let mut out_message = MessageBlock {
                                 id: message.id,
+                                start_block: message.start_block,
                                 compressed: vec![false; blocks_number],
                                 blocksize: vec![0; blocks_number],
                                 data: Vec::new(),
@@ -373,6 +376,8 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                 // Send to the input channel
                 if let Err(e) = tx_in.send(MessageBlock {
                     id: id,
+                    // Only used by the decompressor.
+                    start_block: 0,
                     compressed: Vec::new(),
                     blocksize: Vec::new(),
                     data: data,
@@ -453,7 +458,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
                                 // Set the "compressed" bit
                                 if !block.compressed[i] {
-                                    index_table[index_pos] |= 0x80000000;
+                                    index_table[index_pos] |= INDEX_UNCOMPRESSED_FLAG;
                                 }
 
                                 trace!("Added a block of size {} to the output file. Current position is {}", block.blocksize[i], outfile_current_pos);
@@ -487,7 +492,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
                                     // Set the "compressed" bit
                                     if !buffered_data.compressed[i] {
-                                        index_table[index_pos] |= 0x80000000;
+                                        index_table[index_pos] |= INDEX_UNCOMPRESSED_FLAG;
                                     }
 
                                     trace!("Added a block of size {} to the output file. Current position is {}", buffered_data.blocksize[i], outfile_current_pos);
@@ -533,18 +538,18 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                 return;
             }
 
-            // HDL Fix: Add padding to the output file if enabled and necessary
+            // HDL Fix: Add padding at the end of the file if enabled and necessary.
+            // The index was just written at offset 24, so the stream is not at the
+            // end of the data. Move to the real end of the data before padding.
             if args.hdl_fix {
-                let current_pos = match output_file.stream_position() {
-                    Ok(pos) => pos,
-                    Err(e) => {
-                        error!("Error getting output file position for HDL Fix: {}", e);
-                        return;
-                    }
-                };
+                if let Err(e) = output_file.seek(SeekFrom::Start(outfile_current_pos)) {
+                    error!("Error seeking to the end of the data for HDL Fix: {}", e);
+                    writer_kill_switch.store(true, Ordering::Release);
+                    return;
+                }
 
-                if (current_pos % 2048) != 0 {
-                    let hdl_padding = 2048 - (current_pos % 2048);
+                let hdl_padding = (2048 - (outfile_current_pos % 2048)) % 2048;
+                if hdl_padding > 0 {
                     debug!(
                         "HDL Fix: Adding {} bytes of padding to output file",
                         hdl_padding
@@ -552,6 +557,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                     let padding = vec![0u8; hdl_padding as usize];
                     if let Err(e) = output_file.write_all(&padding) {
                         error!("Error writing HDL Fix padding: {}", e);
+                        writer_kill_switch.store(true, Ordering::Release);
                         return;
                     }
                 }

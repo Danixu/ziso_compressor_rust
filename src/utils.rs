@@ -12,15 +12,52 @@ pub fn u8_from_disk_to_u32(data: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+/// Rounds `position` up to the next multiple of `1 << pos_shift`.
+///
+/// An invalid shift (>= 64) leaves the position unchanged instead of panicking;
+/// the ZSO header validation is responsible for rejecting those files.
 pub fn padding_calculator(pos_shift: u8, position: u64) -> u64 {
-    if pos_shift == 0 {
-        position
-    } else {
-        let padding_needed: u8 = (pos_shift - (position % pos_shift as u64) as u8) % pos_shift;
-        if padding_needed > 0 {
-            position + padding_needed as u64
-        } else {
-            position
+    let Some(alignment) = 1u64.checked_shl(pos_shift as u32) else {
+        return position;
+    };
+
+    position.div_ceil(alignment) * alignment
+}
+
+#[cfg(test)]
+mod tests {
+    use super::padding_calculator;
+
+    #[test]
+    fn padding_calculator_aligns_to_power_of_two() {
+        assert_eq!(padding_calculator(0, 1234), 1234);
+        assert_eq!(padding_calculator(1, 1234), 1234);
+        assert_eq!(padding_calculator(1, 1235), 1236);
+        assert_eq!(padding_calculator(2, 1234), 1236);
+        assert_eq!(padding_calculator(2, 1236), 1236);
+        assert_eq!(padding_calculator(3, 1234), 1240);
+        assert_eq!(padding_calculator(4, 1234), 1248);
+        assert_eq!(padding_calculator(3, 16_777_252), 16_777_256);
+    }
+
+    #[test]
+    fn padding_calculator_result_is_aligned() {
+        for pos_shift in 0..=4 {
+            let alignment = 1u64 << pos_shift;
+            for position in [0, 1, 23, 24, 1234, 16_777_252, 16_777_253] {
+                let padded = padding_calculator(pos_shift, position);
+                assert!(padded >= position);
+                assert_eq!(
+                    padded % alignment,
+                    0,
+                    "pos_shift={pos_shift} position={position}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn padding_calculator_invalid_shift_does_not_panic() {
+        assert_eq!(padding_calculator(64, 1234), 1234);
     }
 }

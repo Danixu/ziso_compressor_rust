@@ -1,15 +1,47 @@
 use super::args::Args;
-use super::types::{MessageBlock, QUEUE_SIZE, QUEUE_TRANSFER_SIZE};
+use super::types::{
+    INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, MessageBlock, QUEUE_SIZE, QUEUE_TRANSFER_SIZE,
+};
 use super::utils::{padding_calculator, u8_from_disk_to_u32};
 use log::{debug, error, info, trace};
 use lzzzz::lz4;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self};
 use std::time::Duration;
+
+/// Decompresses a stored block that may be padded with zeroes up to the
+/// alignment. `LZ4_decompress_safe_partial` needs the exact compressed size, so
+/// try the possible sizes from the longest to the shortest.
+fn decompress_padded_block(
+    comp_data: &[u8],
+    stored_size: usize,
+    expected_size: usize,
+    max_padding: usize,
+    buffer: &mut [u8],
+) -> Option<usize> {
+    let max_padding = max_padding.min(stored_size);
+    for padding in 0..=max_padding {
+        let compressed_end = stored_size - padding;
+        match lz4::decompress_partial(&comp_data[..compressed_end], buffer, expected_size) {
+            Ok(size) if size == expected_size => return Some(size),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Returns the real (unpadded) size of a block. The stored block may include
+/// alignment padding, so the size cannot be taken from the index alone.
+fn expected_block_size(original_size: u64, block_size: u32, block_index: usize) -> usize {
+    let block_offset = (block_index as u64).saturating_mul(block_size as u64);
+    original_size
+        .saturating_sub(block_offset)
+        .min(block_size as u64) as usize
+}
 
 pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(), String> {
     info!("The input file is a ZSO file. Decompressing...");
@@ -79,13 +111,15 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         index_table[index_table.len() - 1]
     );
 
-    if index_table[0] != (current_pos >> pos_shift) as u32 {
+    let first_block_position = index_table[0] & INDEX_POSITION_MASK;
+    if first_block_position != (current_pos >> pos_shift) as u32 {
         return Err(format!(
             "The first entry of the index table must match the compressed data start position: {}",
             (current_pos >> pos_shift) as u32
         ));
     } else {
-        let index_calculated_size = (index_table[index_table.len() - 1] as u64) << pos_shift;
+        let index_calculated_size =
+            ((index_table[index_table.len() - 1] & INDEX_POSITION_MASK) as u64) << pos_shift;
         let rounded_size = ((index_calculated_size + 2047) / 2048) * 2048;
 
         if real_file_size != index_calculated_size && real_file_size != rounded_size {
@@ -95,6 +129,14 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             ));
         }
     }
+
+    // Skip the alignment padding between the index table and the compressed
+    // data. The compressor leaves a hole of up to `(1 << pos_shift) - 1` bytes
+    // there; without this seek every read starts too early and all blocks are
+    // misaligned.
+    input_file
+        .seek(SeekFrom::Start(current_pos))
+        .map_err(|e| format!("Cannot seek to the compressed data start: {}", e))?;
 
     // A way to stop all the threads if any of them has failed
     let kill_switch = Arc::new(AtomicBool::new(false));
@@ -162,6 +204,11 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     // Will keep the size under control in the output buffer
     let queue_max_blocks: usize = QUEUE_TRANSFER_SIZE / args.block_size as usize;
 
+    // Stored blocks are padded with zeroes up to this alignment.
+    let alignment = 1usize
+        .checked_shl(pos_shift as u32)
+        .ok_or_else(|| format!("Invalid position shift in the ZSO header: {}", pos_shift))?;
+
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
     let (tx_in, rx_in) = mpsc::sync_channel::<MessageBlock>(QUEUE_SIZE);
@@ -220,6 +267,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                     debug!("Processing the block id {} with {} blocks", message.id, blocks_number);
                     let mut out_message = MessageBlock {
                         id: message.id,
+                        start_block: message.start_block,
                         compressed: Vec::new(),
                         blocksize: Vec::new(),
                         data: Vec::new(),
@@ -232,26 +280,65 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                             i, current_data_offset, message.blocksize[i]
                         );
 
-                        let comp_data: &[u8] = &message.data[current_data_offset
-                            ..current_data_offset + message.blocksize[i] as usize];
+                        let global_block = message.start_block + i;
+                        let stored_size = message.blocksize[i] as usize;
+                        let Some(data_end) = current_data_offset.checked_add(stored_size) else {
+                            error!("Block {} has an invalid stored size", global_block);
+                            worker_kill_switch.store(true, Ordering::Release);
+                            return;
+                        };
+                        if data_end > message.data.len() {
+                            error!(
+                                "Block {} exceeds the message data ({} > {})",
+                                global_block,
+                                data_end,
+                                message.data.len()
+                            );
+                            worker_kill_switch.store(true, Ordering::Release);
+                            return;
+                        }
+                        let comp_data: &[u8] = &message.data[current_data_offset..data_end];
+
+                        // The stored block may include alignment padding. The real
+                        // uncompressed size is known from the original file size.
+                        let expected_size =
+                            expected_block_size(original_size, block_size, global_block);
+
+                        if expected_size == 0 {
+                            error!(
+                                "Invalid block {}: the expected uncompressed size is zero",
+                                global_block
+                            );
+                            worker_kill_switch.store(true, Ordering::Release);
+                            return;
+                        }
 
                         if message.compressed[i] {
                             trace!("Decompressing using LZ4");
-                            match lz4::decompress_partial(comp_data, &mut decomp_buffer, block_size as usize) {
-                                Ok(decomp_size) => {
+                            // The stored block may be padded with zeroes up to
+                            // `alignment`; the padding is not part of the LZ4
+                            // stream.
+                            let max_padding = alignment.saturating_sub(1).min(stored_size);
+                            match decompress_padded_block(
+                                comp_data,
+                                stored_size,
+                                expected_size,
+                                max_padding,
+                                &mut decomp_buffer,
+                            ) {
+                                Some(decomp_size) => {
                                     trace!(
                                         "The block was decompressed successfully with a size of {}.",
                                         decomp_size
                                     );
-                                    out_message.data.extend_from_slice(&decomp_buffer[..decomp_size]);
-                                    // Update byte counters
-                                    worker_compressed_bytes.fetch_add(message.blocksize[i] as u64, Ordering::Relaxed);
-                                    worker_original_bytes.fetch_add(decomp_size as u64, Ordering::Relaxed);
+                                    out_message
+                                        .data
+                                        .extend_from_slice(&decomp_buffer[..decomp_size]);
                                 }
-                                Err(reason) => {
+                                None => {
                                     error!(
-                                        "There was an error decompressing the block: {:?}",
-                                        reason
+                                        "Could not decompress block {} (stored size {}, expected {})",
+                                        global_block, stored_size, expected_size
                                     );
                                     worker_kill_switch.store(true, Ordering::Release);
                                     return;
@@ -259,15 +346,26 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                             }
                         } else {
                             trace!("Copying the uncompressed data");
-                            out_message.data.extend_from_slice(comp_data);
-                            // Update byte counters
-                            worker_compressed_bytes.fetch_add(message.blocksize[i] as u64, Ordering::Relaxed);
-                            worker_original_bytes.fetch_add(comp_data.len() as u64, Ordering::Relaxed);
+                            if stored_size < expected_size {
+                                error!(
+                                    "Stored block {} is too small: {} < {}",
+                                    global_block, stored_size, expected_size
+                                );
+                                worker_kill_switch.store(true, Ordering::Release);
+                                return;
+                            }
+                            out_message
+                                .data
+                                .extend_from_slice(&comp_data[..expected_size]);
                         }
+
+                        // Update byte counters
+                        worker_compressed_bytes.fetch_add(stored_size as u64, Ordering::Relaxed);
+                        worker_original_bytes.fetch_add(expected_size as u64, Ordering::Relaxed);
 
                         // Update processed blocks counter
                         worker_processed_blocks.fetch_add(1, Ordering::Relaxed);
-                        current_data_offset += message.blocksize[i] as usize;
+                        current_data_offset = data_end;
                     }
 
                     debug!("Finished processing the block id {}. Sending to the output queue...", out_message.id);
@@ -327,9 +425,9 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                     current_block + readable_blocks
                 );
                 let starting_position =
-                    ((index_table[current_block] & 0x7FFFFFFF) as usize) << pos_shift;
-                let ending_position = ((index_table[current_block + readable_blocks] & 0x7FFFFFFF)
-                    as usize)
+                    ((index_table[current_block] & INDEX_POSITION_MASK) as usize) << pos_shift;
+                let ending_position = ((index_table[current_block + readable_blocks]
+                    & INDEX_POSITION_MASK) as usize)
                     << pos_shift;
 
                 debug!("Starting position: {}", starting_position);
@@ -351,13 +449,16 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                 debug!("Setting the block info (compression and blocksize)");
                 for i in 0..readable_blocks {
                     // Set the compressed state
-                    cb_compressed[i] = (index_table[current_block + i] & 0x80000000) == 0;
+                    cb_compressed[i] =
+                        (index_table[current_block + i] & INDEX_UNCOMPRESSED_FLAG) == 0;
 
                     // Calculate the block size
                     let start_offset_raw: u64 =
-                        ((index_table[current_block + i] & 0x7FFFFFFF) as u64) << pos_shift;
+                        ((index_table[current_block + i] & INDEX_POSITION_MASK) as u64)
+                            << pos_shift;
                     let end_offset_raw: u64 =
-                        ((index_table[current_block + i + 1] & 0x7FFFFFFF) as u64) << pos_shift;
+                        ((index_table[current_block + i + 1] & INDEX_POSITION_MASK) as u64)
+                            << pos_shift;
                     cb_blocksize[i] = (end_offset_raw - start_offset_raw) as u32;
                 }
 
@@ -365,6 +466,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                 debug!("Sending the block ID {} to the workers", id);
                 match tx_in.send(MessageBlock {
                     id: id,
+                    start_block: current_block,
                     compressed: cb_compressed,
                     blocksize: cb_blocksize,
                     data: data,
@@ -523,4 +625,71 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     info!("File decompressed succesfully!");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decompress_padded_block, expected_block_size};
+    use lzzzz::{lz4, lz4_hc};
+
+    #[test]
+    fn decompresses_block_with_zero_padding() {
+        let original = vec![0u8; 2048];
+        let mut compressed = vec![0u8; lz4::max_compressed_size(original.len())];
+        let compressed_size = lz4_hc::compress(&original, &mut compressed, 12).unwrap();
+        assert!(compressed_size < original.len());
+
+        // Pad the stored block like the compressor does.
+        let alignment = 8;
+        let padded_size = compressed_size.div_ceil(alignment) * alignment;
+        compressed.resize(padded_size, 0);
+
+        let mut buffer = vec![0u8; original.len()];
+        let size = decompress_padded_block(
+            &compressed,
+            padded_size,
+            original.len(),
+            alignment - 1,
+            &mut buffer,
+        );
+
+        assert_eq!(size, Some(original.len()));
+        assert_eq!(buffer, original);
+    }
+
+    #[test]
+    fn decompresses_block_without_padding() {
+        let original: Vec<u8> = (0..2048).map(|i| (i % 251) as u8).collect();
+        let mut compressed = vec![0u8; lz4::max_compressed_size(original.len())];
+        let compressed_size = lz4_hc::compress(&original, &mut compressed, 12).unwrap();
+        compressed.truncate(compressed_size);
+
+        let mut buffer = vec![0u8; original.len()];
+        let size =
+            decompress_padded_block(&compressed, compressed_size, original.len(), 7, &mut buffer);
+
+        assert_eq!(size, Some(original.len()));
+        assert_eq!(buffer, original);
+    }
+
+    #[test]
+    fn last_block_size_ignores_alignment_padding() {
+        // 2,147,484,583 bytes with 2048-byte blocks. The last block holds 935
+        // real bytes but is stored padded to the 2-byte alignment (936). The
+        // decompressor must not emit the padding.
+        let original_size = 2_147_484_583u64;
+        let block_size = 2048u32;
+        let last_block = original_size.div_ceil(block_size as u64) as usize - 1;
+
+        assert_eq!(last_block, 1_048_576);
+        assert_eq!(
+            expected_block_size(original_size, block_size, last_block),
+            935
+        );
+        assert_eq!(expected_block_size(original_size, block_size, 0), 2048);
+        assert_eq!(
+            expected_block_size(original_size, block_size, last_block + 1),
+            0
+        );
+    }
 }
