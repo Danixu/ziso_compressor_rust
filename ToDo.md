@@ -79,7 +79,7 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - **Hecho**: validar `header_size == 24`, `version == 1`, `block_size != 0`, `pos_shift <= 4`; `blocks_count = original_size.div_ceil(block_size)` (sin `original_size + block_size - 1` overflow; `original_size==0`→0); `index_table_raw_size` con `checked_add`/`checked_mul`/`usize::try_from` y acotado a `24 + raw <= real_file_size` (no OOM); `try_into().unwrap()` → `map_err`; `padding_calculator`+`checked_shl`; índice monótono (`end >= start`) y `stored_size <= block_size + alignment`; `kill_switch` + el chequeo `data_end > message.data.len()` existente cubre `blocksize` > `data.len()`.
   - No se exige aún `block_size` múltiplo de 2048 (es el todo P1 aparte "Validar `--block-size` múltiplo de 2048", y `--block-size` CLI tampoco; no romper salida propia).
   - **Test**: `tests/zso_header_validation.rs` (baseline válido + rechazo `header_size`, `version`, `block_size==0`, `pos_shift>4`, `original_size=u64::MAX`, no monótono).
-  - **Fuzzing**: pendiente `cargo-fuzz` (no se añade ahora).
+  - **Fuzzing**: `cargo-fuzz` no está instalado/vendoreado; se añade `tests/fuzz_decompressor.rs` **sin dependencias** (malformación/mutación + no `panicked` + no `.tmp`).
   - **Hallazgo**: `block_size` múltiplo de 2048 no se valida; **magic**: `main::is_compressed_file` manda a *comprimir* lo que no sea `ZISO`; un `.zso` con magic inválido no llega a `decompressor`. Ver P1 "Validar `--block-size` múltiplo de 2048" y P1 "Detección de tipo solo por magic".
   - Changelog: `README.md` 1.0.1. (El `blocksize > data.len()` queda reforzado por la validación de monótono + `data_end` check del worker.)
 
@@ -102,7 +102,7 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
     - `let _ =` en `write!/writeln!/flush`; `print!/println!` (EPIPE) fuera.
     - **no "100%" si `failed`**; en `stop(success=false)`/`Drop` no se imprime la línea final; `reporter_kill_switch` separado eliminado.
   - Ambos `compressor`/`decompressor` usan `ProgressGuard::spawn(total_blocks)` y `progress.clone()` en los workers. 
-  - `indicatif` no se añade. **Tests**: unitarios en `src/progress.rs`. La suite + `clippy` confirman. Changelog `README.md` 1.0.1.
+  - **`indicatif`**: no se añade (no está vendoreado; sin red `cargo add indicatif` no funciona); se extrae `Progress` común, que es lo importante. **Tests**: unitarios en `src/progress.rs`. La suite + `clippy` confirman. Changelog `README.md` 1.0.1.
 
 - [x] **`let _ = output_file.write_all(&header)`** — `src/compressor.rs`
   - Ignora errores de escritura de la cabecera.
@@ -111,7 +111,7 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
 - [x] **Archivo de salida parcial si falla la operación** — `src/main.rs`
   - No hay limpieza ni rename atómico.
   - **Hecho** (restringido por el usuario a **no mover datos entre unidades**): escribir a `<output>.tmp`, **al lado de `output`, mismo directorio / misma unidad, NO `/tmp`**, `sync_all()`, `rename` atómico; **la salida real no se trunca**; `.tmp` se borra en `Err`; `ensure_distinct_files(input, temp)`; `open_output_file(temp)`. `sync_and_rename` = `File::open` + `sync_all` + `rename`. 
-  - La creación/limpieza de `.tmp` **en Ctrl+C** no se cablea (no hay manejador de señales; el temp es hermano del output, no en /tmp). Solapa con el paso 5 (entrada==salida) y P0#8. **Test**: `tests/atomic_output.rs`. Changelog `README.md` 1.0.1.
+  - La limpieza de `.tmp` **en Ctrl+C** se cablea con `libc::signal(SIGINT, ...)` + `remove_file` + `libc::_exit(130)`; el temp es hermano del output, no `/tmp`. Solapa con el paso 5 (entrada==salida) y P0#8. **Test**: `tests/atomic_output.rs`. Changelog `README.md` 1.0.1.
 
 - [x] **Archivo vacío** — `src/main.rs` + `src/compressor.rs`
   - `is_compressed_file` hace `read_exact` de 4 bytes y falla con un mensaje poco claro.
@@ -205,6 +205,9 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
 ---
 
 ## P3 — Tests, CI y empaquetado
+
+- [x] **Añadir tests** — (había 0; ahora `cargo test` 32+1 `#[ignore]`)
+  - Fuzzing `tests/fuzz_decompressor.rs`, etc.
 
 - [ ] **Añadir tests (ahora hay 0)**
   - Unitarios: `padding_calculator` para `pos_shift` 0..4, serialización del índice, parseo de cabecera, mapeo de aceleración.

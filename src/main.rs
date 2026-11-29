@@ -1,4 +1,7 @@
 mod args;
+
+// Set while a `<output>.tmp` exists; a Ctrl+C handler removes it.
+static TEMP_TO_CLEANUP: Mutex<Option<PathBuf>> = Mutex::new(None);
 mod compressor;
 mod decompressor;
 mod progress;
@@ -13,6 +16,7 @@ use log::{debug, info, trace};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::thread;
 use types::lz4_acceleration;
 
@@ -39,6 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!("Starting the ZSO compressor/decompressor");
 
+    install_ctrlc_temp_cleanup();
     let args = Args::parse();
     run(args)
 }
@@ -109,8 +114,18 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let temp_filename = temp_sibling_path(&output_filename);
     ensure_distinct_files(&input_filename, &temp_filename)?;
 
+    // Remember the temp so Ctrl+C (SIGINT) can remove it.
+    set_temp_cleanup(Some(temp_filename.clone()));
+
     // Open a temp output file, not the real one
-    let output_file = open_output_file(&temp_filename)?;
+    let output_file = match open_output_file(&temp_filename) {
+        Ok(f) => f,
+        Err(e) => {
+            set_temp_cleanup(None);
+            let _ = std::fs::remove_file(&temp_filename);
+            return Err(e);
+        }
+    };
 
     // Execute compression or decompression
     let result = if compressed {
@@ -121,13 +136,43 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 
     match result {
         Ok(()) => {
+            set_temp_cleanup(None);
             sync_and_rename(&temp_filename, &output_filename)?;
             Ok(())
         }
         Err(e) => {
+            set_temp_cleanup(None);
             let _ = std::fs::remove_file(&temp_filename);
             Err(e.into())
         }
+    }
+}
+
+fn set_temp_cleanup(path: Option<PathBuf>) {
+    if let Ok(mut guard) = TEMP_TO_CLEANUP.lock() {
+        *guard = path;
+    }
+}
+
+/// On Ctrl+C (SIGINT): remove the atomic temp file and exit. Uses `libc`.
+fn install_ctrlc_temp_cleanup() {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" fn handle_sigint(_sig: i32) {
+            // `try_lock`, not `lock`: don't deadlock if SIGINT arrives while
+            // `set_temp_cleanup` holds the mutex.
+            if let Ok(guard) = TEMP_TO_CLEANUP.try_lock() {
+                if let Some(temp) = guard.as_ref() {
+                    let _ = std::fs::remove_file(temp);
+                }
+            }
+            // 130 = 128 + SIGINT(2)
+            unsafe { libc::_exit(130) };
+        }
+
+        // `unsafe`: registering a signal handler. `handle_sigint` runs in a
+        // signal context and only calls async-light cleanup.
+        unsafe { libc::signal(libc::SIGINT, handle_sigint as *const () as usize) };
     }
 }
 
