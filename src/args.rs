@@ -65,7 +65,7 @@ fn parse_block_size(value: &str) -> Result<u32, String> {
     if !(2048..=131072).contains(&size) {
         return Err("block size must be between 2048 and 131072".to_string());
     }
-    if size % 2048 != 0 {
+    if !size.is_multiple_of(2048) {
         return Err("block size must be a multiple of 2048".to_string());
     }
 

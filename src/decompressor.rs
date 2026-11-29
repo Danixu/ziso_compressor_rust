@@ -43,12 +43,12 @@ fn expected_block_size(original_size: u64, block_size: u32, block_index: usize) 
         .min(block_size as u64) as usize
 }
 
-pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(), String> {
+pub fn decompressor(args: Args, input_file: File, output_file: File) -> anyhow::Result<()> {
     info!("The input file is a ZSO file. Decompressing...");
 
     let input_metadata = input_file
         .metadata()
-        .map_err(|e| format!("Error reading the input file metadata: {}", e))?;
+        .map_err(|e| anyhow::Error::msg(format!("Error reading the input file metadata: {}", e)))?;
 
     let mut input_file = BufReader::with_capacity(QUEUE_TRANSFER_SIZE, input_file);
     let mut output_file = BufWriter::with_capacity(QUEUE_TRANSFER_SIZE, output_file);
@@ -58,21 +58,23 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     let mut header: [u8; 24] = [0; 24];
     input_file
         .read_exact(&mut header)
-        .map_err(|e| format!("Cannot read the ZSO header: {}", e))?;
+        .map_err(|e| anyhow::Error::msg(format!("Cannot read the ZSO header: {}", e)))?;
     trace!("ZSO header: {:?}", &header);
     // Check the magic string
     if &header[0..4] != b"ZISO" {
-        return Err("The input file is not a valid ZSO file (invalid magic string)".to_string());
+        return Err(anyhow::anyhow!(
+            "The input file is not a valid ZSO file (invalid magic string)"
+        ));
     }
 
     // Header validation (ZSO v1).
     let header_size = u32::from_le_bytes(
         header[4..8]
             .try_into()
-            .map_err(|_| "Invalid ZSO header".to_string())?,
+            .map_err(|_| anyhow::anyhow!("Invalid ZSO header"))?,
     );
     if header_size != 24 {
-        return Err(format!(
+        return Err(anyhow::anyhow!(
             "Invalid ZSO header size: expected 24, got {}",
             header_size
         ));
@@ -80,7 +82,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
     let version = header[20];
     if version != 1 {
-        return Err(format!(
+        return Err(anyhow::anyhow!(
             "Unsupported ZSO format version: expected 1, got {}",
             version
         ));
@@ -90,12 +92,12 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     let original_size = u64::from_le_bytes(
         header[8..16]
             .try_into()
-            .map_err(|_| "Invalid ZSO header".to_string())?,
+            .map_err(|_| anyhow::anyhow!("Invalid ZSO header"))?,
     );
     let block_size = u32::from_le_bytes(
         header[16..20]
             .try_into()
-            .map_err(|_| "Invalid ZSO header".to_string())?,
+            .map_err(|_| anyhow::anyhow!("Invalid ZSO header"))?,
     );
     let pos_shift = header[21];
     debug!("Original size: {}", original_size);
@@ -105,10 +107,10 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     // `block_size == 0` would cause a division by zero; `pos_shift > 4` is not
     // valid for ZSO v1 and would make shifts/alignment invalid.
     if block_size == 0 {
-        return Err("Invalid ZSO block size: 0".to_string());
+        return Err(anyhow::anyhow!("Invalid ZSO block size: 0"));
     }
     if pos_shift > 4 {
-        return Err(format!("Invalid ZSO position shift: {}", pos_shift));
+        return Err(anyhow::anyhow!("Invalid ZSO position shift: {}", pos_shift));
     }
 
     let real_file_size = input_metadata.len();
@@ -126,26 +128,27 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         .checked_add(1)
         .and_then(|n| n.checked_mul(4))
         .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(|| "Invalid ZSO index table size".to_string())?;
+        .ok_or_else(|| anyhow::anyhow!("Invalid ZSO index table size"))?;
     if 24u64
         .checked_add(index_table_raw_size as u64)
         .map(|end| end > real_file_size)
         .unwrap_or(true)
     {
-        return Err(format!(
+        return Err(anyhow::anyhow!(
             "Index table does not fit in the file: {} index bytes + 24 header > {} file size",
-            index_table_raw_size, real_file_size
+            index_table_raw_size,
+            real_file_size
         ));
     }
 
     let mut index_table_bytes = vec![0u8; index_table_raw_size];
     input_file
         .read_exact(&mut index_table_bytes)
-        .map_err(|e| format!("Cannot read the index table: {}", e))?;
+        .map_err(|e| anyhow::Error::msg(format!("Cannot read the index table: {}", e)))?;
 
     let index_table: Vec<u32> = u8_from_disk_to_u32(&index_table_bytes);
     if index_table.is_empty() {
-        return Err("Index table is empty".to_string());
+        return Err(anyhow::anyhow!("Index table is empty"));
     }
 
     // Index integrity: entries are monotonic positions (`pos >> pos_shift`,
@@ -157,13 +160,19 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             let start = (window[0] & INDEX_POSITION_MASK) as u64;
             let end = (window[1] & INDEX_POSITION_MASK) as u64;
             if end < start {
-                return Err(format!("Non-monotonic index table: {} then {}", start, end));
+                return Err(anyhow::anyhow!(
+                    "Non-monotonic index table: {} then {}",
+                    start,
+                    end
+                ));
             }
             let stored_size = (end - start) << pos_shift;
             if stored_size > block_size as u64 + alignment {
-                return Err(format!(
+                return Err(anyhow::anyhow!(
                     "Invalid index table: block stored size {} exceeds block_size {} + alignment {}",
-                    stored_size, block_size, alignment
+                    stored_size,
+                    block_size,
+                    alignment
                 ));
             }
         }
@@ -171,9 +180,12 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
     // Verify the index table integrity
     debug!("Verifying the index table integrity");
-    let mut current_pos = input_file
-        .stream_position()
-        .map_err(|e| format!("Cannot get the current position in the input file: {}", e))?;
+    let mut current_pos = input_file.stream_position().map_err(|e| {
+        anyhow::Error::msg(format!(
+            "Cannot get the current position in the input file: {}",
+            e
+        ))
+    })?;
     debug!(
         "Current position after reading the index table: {}",
         current_pos
@@ -189,7 +201,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
     let first_block_position = index_table[0] & INDEX_POSITION_MASK;
     if first_block_position != (current_pos >> pos_shift) as u32 {
-        return Err(format!(
+        return Err(anyhow::anyhow!(
             "The first entry of the index table must match the compressed data start position: {}",
             (current_pos >> pos_shift) as u32
         ));
@@ -199,9 +211,11 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         let rounded_size = ((index_calculated_size + 2047) / 2048) * 2048;
 
         if real_file_size != index_calculated_size && real_file_size != rounded_size {
-            return Err(format!(
+            return Err(anyhow::anyhow!(
                 "The file size doesn't matches the expected size in the index table: must be ({}) or the HDL fix size ({}): got {}",
-                index_calculated_size, rounded_size, real_file_size
+                index_calculated_size,
+                rounded_size,
+                real_file_size
             ));
         }
     }
@@ -210,9 +224,9 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     // data. The compressor leaves a hole of up to `(1 << pos_shift) - 1` bytes
     // there; without this seek every read starts too early and all blocks are
     // misaligned.
-    input_file
-        .seek(SeekFrom::Start(current_pos))
-        .map_err(|e| format!("Cannot seek to the compressed data start: {}", e))?;
+    input_file.seek(SeekFrom::Start(current_pos)).map_err(|e| {
+        anyhow::Error::msg(format!("Cannot seek to the compressed data start: {}", e))
+    })?;
 
     // A way to stop all the threads if any of them has failed
     let kill_switch = Arc::new(AtomicBool::new(false));
@@ -221,7 +235,9 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     let total_blocks = index_table.len() - 1;
     let progress_guard = ProgressGuard::spawn(total_blocks).map_err(|e| {
         kill_switch.store(true, Ordering::SeqCst);
-        format!("There was an error creating the reporter thread: {e}")
+        anyhow::Error::msg(format!(
+            "There was an error creating the reporter thread: {e}"
+        ))
     })?;
     let progress = progress_guard.progress();
 
@@ -232,9 +248,9 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     let queue_max_blocks: usize = (QUEUE_TRANSFER_SIZE / block_size as usize).max(1);
 
     // Stored blocks are padded with zeroes up to this alignment.
-    let alignment = 1usize
-        .checked_shl(pos_shift as u32)
-        .ok_or_else(|| format!("Invalid position shift in the ZSO header: {}", pos_shift))?;
+    let alignment = 1usize.checked_shl(pos_shift as u32).ok_or_else(|| {
+        anyhow::anyhow!("Invalid position shift in the ZSO header: {}", pos_shift)
+    })?;
 
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
@@ -403,7 +419,9 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             });
         let worker = worker.map_err(|e| {
             kill_switch.store(true, Ordering::SeqCst);
-            format!("There was an error creating the workers threads: {e}")
+            anyhow::Error::msg(format!(
+                "There was an error creating the workers threads: {e}"
+            ))
         })?;
         workers.push(worker);
     }
@@ -601,7 +619,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
     let writer_thread = writer_thread.map_err(|e| {
         kill_switch.store(true, Ordering::SeqCst);
-        format!("Error creating writer thread: {e}")
+        anyhow::Error::msg(format!("Error creating writer thread: {e}"))
     })?;
 
     // Wait for every thread and then finalize the program
@@ -609,10 +627,10 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     let reader_result = reader_thread
         .map_err(|e| {
             kill_switch.store(true, Ordering::SeqCst);
-            format!("Error creating reader thread: {e}")
+            anyhow::Error::msg(format!("Error creating reader thread: {e}"))
         })?
         .join()
-        .map_err(|_| "Reader thread panicked".to_string());
+        .map_err(|_| anyhow::anyhow!("Reader thread panicked"));
 
     if reader_result.is_err() {
         kill_switch.store(true, Ordering::SeqCst);
@@ -627,7 +645,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             Ok(_) => debug!("Worker thread {} finished successfully", idx),
             Err(_) => {
                 kill_switch.store(true, Ordering::SeqCst);
-                return Err(format!("Worker thread {} panicked", idx));
+                return Err(anyhow::anyhow!("Worker thread {} panicked", idx));
             }
         }
     }
@@ -637,7 +655,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         Ok(_) => debug!("Writer thread finished successfully"),
         Err(_) => {
             kill_switch.store(true, Ordering::SeqCst);
-            return Err("Writer thread panicked".to_string());
+            return Err(anyhow::anyhow!("Writer thread panicked"));
         }
     }
 
@@ -647,9 +665,9 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
     // Check if any thread failed during processing
     if kill_switch.load(Ordering::SeqCst) {
-        return Err(
-            "Decompression failed due to an error in one of the worker threads".to_string(),
-        );
+        return Err(anyhow::anyhow!(
+            "Decompression failed due to an error in one of the worker threads"
+        ));
     }
 
     info!("File decompressed succesfully!");

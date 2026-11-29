@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::thread;
 use types::lz4_acceleration;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> anyhow::Result<()> {
     // Initialize the logger
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .format(|buf, record| {
@@ -48,14 +48,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     run(args)
 }
 
-fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
+fn run(args: Args) -> anyhow::Result<()> {
     debug!("Getting the program arguments");
 
     // Reject `--threads 0` (clap already does for the CLI, but `run` can be
     // called with a hand-built `Args`): 0 workers would hang or produce
     // invalid output.
     if args.threads == 0 {
-        return Err("The number of threads must be at least 1".into());
+        return Err(anyhow::anyhow!("The number of threads must be at least 1"));
     }
 
     // Validate and open input file
@@ -143,7 +143,7 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => {
             set_temp_cleanup(None);
             let _ = std::fs::remove_file(&temp_filename);
-            Err(e.into())
+            Err(anyhow::Error::msg(e.to_string()))
         }
     }
 }
@@ -176,9 +176,9 @@ fn install_ctrlc_temp_cleanup() {
     }
 }
 
-fn open_input_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Error>> {
+fn open_input_file(filename: &PathBuf) -> anyhow::Result<File> {
     if !filename.exists() || !filename.is_file() {
-        return Err(format!(
+        return Err(anyhow::anyhow!(
             "The input file {:?} doesn't exist or is not valid",
             filename
         )
@@ -186,25 +186,28 @@ fn open_input_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Error
     }
 
     debug!("Opening the input file as File");
-    File::open(filename).map_err(|e| format!("Cannot open input file {:?}: {}", filename, e).into())
+    File::open(filename)
+        .map_err(|e| anyhow::Error::msg(format!("Cannot open input file {:?}: {}", filename, e)))
 }
 
-fn is_compressed_file(file: &mut File) -> Result<bool, Box<dyn std::error::Error>> {
+fn is_compressed_file(file: &mut File) -> anyhow::Result<bool> {
     debug!("Checking if the input file is an already compressed ZSO");
 
     // Reject empty (0-byte) input with a clear error instead of a cryptic
     // `read_exact` EOF; never produce a 0-byte ZSO.
     let input_len = file
         .metadata()
-        .map_err(|e| format!("Cannot read input file metadata: {}", e))?
+        .map_err(|e| anyhow::Error::msg(format!("Cannot read input file metadata: {}", e)))?
         .len();
     if input_len == 0 {
-        return Err("The input file is empty (0 bytes); nothing to compress or decompress.".into());
+        return Err(anyhow::anyhow!(
+            "The input file is empty (0 bytes); nothing to compress or decompress."
+        ));
     }
 
     let mut input_header: [u8; 4] = [0; 4];
     file.read_exact(&mut input_header)
-        .map_err(|e| format!("Cannot read the input file header: {}", e))?;
+        .map_err(|e| anyhow::Error::msg(format!("Cannot read the input file header: {}", e)))?;
 
     trace!("Input file header: {:?}", &input_header);
 
@@ -213,16 +216,16 @@ fn is_compressed_file(file: &mut File) -> Result<bool, Box<dyn std::error::Error
     // Rewind file to start
     trace!("Rewind the file to the start point");
     file.seek(std::io::SeekFrom::Start(0))
-        .map_err(|e| format!("Cannot rewind the input file: {}", e))?;
+        .map_err(|e| anyhow::Error::msg(format!("Cannot rewind the input file: {}", e)))?;
 
     Ok(compressed)
 }
 
-fn validate_output_file(filename: &PathBuf, force: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn validate_output_file(filename: &PathBuf, force: bool) -> anyhow::Result<()> {
     debug!("Checking if the output file exists");
 
     if filename.exists() && filename.is_file() && !force {
-        return Err(format!(
+        return Err(anyhow::anyhow!(
             "The output file {:?} exists and no force flag was provided",
             filename
         )
@@ -234,9 +237,9 @@ fn validate_output_file(filename: &PathBuf, force: bool) -> Result<(), Box<dyn s
 
 /// Rejects `input == output`. Output is opened with `truncate`, so without this
 /// check the source would be wiped before it is read.
-fn ensure_distinct_files(input: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn ensure_distinct_files(input: &Path, output: &Path) -> anyhow::Result<()> {
     if paths_refer_to_same_file(input, output) {
-        return Err(format!(
+        return Err(anyhow::anyhow!(
             "Input and output refer to the same file ({:?}); refusing to overwrite the input.",
             input
         )
@@ -256,7 +259,7 @@ fn canonical_or_raw(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn open_output_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Error>> {
+fn open_output_file(filename: &PathBuf) -> anyhow::Result<File> {
     debug!("Opening the output file as File in write mode and truncate");
 
     OpenOptions::new()
@@ -264,7 +267,7 @@ fn open_output_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Erro
         .create(true)
         .truncate(true)
         .open(filename)
-        .map_err(|e| format!("Cannot open output file {:?}: {}", filename, e).into())
+        .map_err(|e| anyhow::Error::msg(format!("Cannot open output file {:?}: {}", filename, e)))
 }
 
 /// `<output>.tmp`, a sibling of `output`, so `rename` stays on the same
@@ -277,29 +280,30 @@ fn temp_sibling_path(output: &Path) -> PathBuf {
 
 /// `sync_all` the temp file, then atomically `rename` it over `output`.
 /// `compressor`/`decompressor` already flushed; nothing crosses filesystems.
-fn sync_and_rename(temp: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let file =
-        File::open(temp).map_err(|e| format!("Cannot reopen temp output {:?}: {}", temp, e))?;
+fn sync_and_rename(temp: &Path, output: &Path) -> anyhow::Result<()> {
+    let file = File::open(temp)
+        .map_err(|e| anyhow::Error::msg(format!("Cannot reopen temp output {:?}: {}", temp, e)))?;
     file.sync_all()
-        .map_err(|e| format!("Cannot sync temp output {:?}: {}", temp, e))?;
+        .map_err(|e| anyhow::Error::msg(format!("Cannot sync temp output {:?}: {}", temp, e)))?;
     drop(file);
 
-    std::fs::rename(temp, output)
-        .map_err(|e| format!("Cannot rename {:?} -> {:?}: {}", temp, output, e))?;
+    std::fs::rename(temp, output).map_err(|e| {
+        anyhow::Error::msg(format!("Cannot rename {:?} -> {:?}: {}", temp, output, e))
+    })?;
 
     Ok(())
 }
 
 /// Reads the `block_size` field (offset 16) from a ZSO header without consuming
 /// the stream, so it can be reported accurately. The stream is rewound.
-fn peek_zso_block_size(file: &mut File) -> Result<u32, Box<dyn std::error::Error>> {
+fn peek_zso_block_size(file: &mut File) -> anyhow::Result<u32> {
     let mut buf = [0u8; 4];
     file.seek(std::io::SeekFrom::Start(16))
-        .map_err(|e| format!("Cannot seek to read block size: {e}"))?;
+        .map_err(|e| anyhow::Error::msg(format!("Cannot seek to read block size: {e}")))?;
     file.read_exact(&mut buf)
-        .map_err(|e| format!("Cannot read block size: {e}"))?;
+        .map_err(|e| anyhow::Error::msg(format!("Cannot read block size: {e}")))?;
     file.seek(std::io::SeekFrom::Start(0))
-        .map_err(|e| format!("Cannot rewind the input file: {e}"))?;
+        .map_err(|e| anyhow::Error::msg(format!("Cannot rewind the input file: {e}")))?;
     Ok(u32::from_le_bytes(buf))
 }
 

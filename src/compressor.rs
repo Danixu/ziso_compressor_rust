@@ -12,12 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(), String> {
+pub fn compressor(args: Args, input_file: File, output_file: File) -> anyhow::Result<()> {
     info!("The input file is a image file. Compressing...");
 
     let input_metadata = input_file
         .metadata()
-        .map_err(|e| format!("Error reading the input file metadata: {}", e))?;
+        .map_err(|e| anyhow::Error::msg(format!("Error reading the input file metadata: {}", e)))?;
 
     let mut input_file = BufReader::with_capacity(QUEUE_TRANSFER_SIZE, input_file);
     let mut output_file = BufWriter::with_capacity(QUEUE_TRANSFER_SIZE, output_file);
@@ -26,7 +26,9 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     // Reject empty input; never produce a 0-byte ZSO.
     if input_metadata.len() == 0 {
-        return Err("The input file is empty (0 bytes); nothing to compress.".to_string());
+        return Err(anyhow::anyhow!(
+            "The input file is empty (0 bytes); nothing to compress."
+        ));
     }
 
     // Calculate the number of blocks in the file. `block_size` is `u32`, but
@@ -34,10 +36,10 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
     // Never `original_size as usize` (truncates on 32-bit targets).
     let total_blocks_u64 = input_metadata.len().div_ceil(args.block_size as u64);
     let total_blocks: usize = usize::try_from(total_blocks_u64).map_err(|_| {
-        format!(
+        anyhow::Error::msg(format!(
             "The input file is too large: {} blocks does not fit in usize on this platform",
             total_blocks_u64
-        )
+        ))
     })?;
     debug!("Number of blocks: {:?}", total_blocks);
     debug!("Last block size: {:?}", {
@@ -82,9 +84,11 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     // Write the header
     debug!("Writting the ZSO header into the output file");
-    output_file
-        .write_all(&header)
-        .map_err(|e| format!("Error writing the ZSO header: {e}"))?;
+    output_file.write_all(&header).map_err(|e| {
+        anyhow::Error::msg(anyhow::Error::msg(format!(
+            "Error writing the ZSO header: {e}"
+        )))
+    })?;
 
     // Write the empty index to reserve the space
     debug!("Reserving the index data space in the output file");
@@ -94,17 +98,22 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                 total_blocks
                     .checked_add(1)
                     .and_then(|n| n.checked_mul(4))
-                    .ok_or_else(|| "Index table size overflow".to_string())?,
+                    .ok_or_else(|| anyhow::anyhow!("Index table size overflow"))?,
             )
-            .map_err(|_| "Index table size does not fit in i64".to_string())?,
+            .map_err(|_| anyhow::anyhow!("Index table size does not fit in i64"))?,
         ))
-        .map_err(|e| format!("Error reserving the output index space: {}", e))?;
+        .map_err(|e| {
+            anyhow::Error::msg(format!("Error reserving the output index space: {}", e))
+        })?;
 
     // Align the file to the pos_shift
     debug!("Aligning the file to the nearest indexable position");
-    let output_current_pos = output_file
-        .stream_position()
-        .map_err(|e| format!("There was an error getting the output file position: {}", e))?;
+    let output_current_pos = output_file.stream_position().map_err(|e| {
+        anyhow::Error::msg(format!(
+            "There was an error getting the output file position: {}",
+            e
+        ))
+    })?;
 
     let padded_pos = padding_calculator(pos_shift, output_current_pos);
     if padded_pos != output_current_pos {
@@ -114,7 +123,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
         );
         output_file
             .seek(SeekFrom::Start(padded_pos))
-            .map_err(|e| format!("Error aligning the output file: {}", e))?;
+            .map_err(|e| anyhow::Error::msg(format!("Error aligning the output file: {}", e)))?;
     }
 
     // A way to stop all the threads if any of them has failed
@@ -123,7 +132,9 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
     // Shared progress reporter (single implementation; see `progress.rs`).
     let progress_guard = ProgressGuard::spawn(total_blocks).map_err(|e| {
         kill_switch.store(true, Ordering::SeqCst);
-        format!("There was an error creating the reporter thread: {e}")
+        anyhow::Error::msg(format!(
+            "There was an error creating the reporter thread: {e}"
+        ))
     })?;
     let progress = progress_guard.progress();
 
@@ -292,7 +303,9 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             });
         let worker = worker.map_err(|e| {
             kill_switch.store(true, Ordering::SeqCst);
-            format!("There was an error creating the workers threads: {e}")
+            anyhow::Error::msg(format!(
+                "There was an error creating the workers threads: {e}"
+            ))
         })?;
         workers.push(worker);
     }
@@ -538,19 +551,19 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     let writer_thread = writer_thread.map_err(|e| {
         kill_switch.store(true, Ordering::SeqCst);
-        format!("Error creating writer thread: {e}")
+        anyhow::Error::msg(format!("Error creating writer thread: {e}"))
     })?;
 
     // Wait for every thread and then finalize the program
     let reader_thread = reader_thread.map_err(|e| {
         kill_switch.store(true, Ordering::SeqCst);
-        format!("Error creating reader thread: {e}")
+        anyhow::Error::msg(format!("Error creating reader thread: {e}"))
     })?;
     match reader_thread.join() {
         Ok(_) => debug!("Waiting for the reader thread."),
         Err(e) => {
             kill_switch.store(true, Ordering::SeqCst);
-            return Err(format!("Error waiting for reader thread: {:?}", e));
+            return Err(anyhow::anyhow!("Error waiting for reader thread: {:?}", e));
         }
     }
     for w in workers {
@@ -558,7 +571,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             Ok(_) => debug!("Waiting for the worker thread."),
             Err(e) => {
                 kill_switch.store(true, Ordering::SeqCst);
-                return Err(format!("Error waiting for worker thread: {:?}", e));
+                return Err(anyhow::anyhow!("Error waiting for worker thread: {:?}", e));
             }
         }
     }
@@ -566,7 +579,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
         Ok(_) => debug!("Waiting for the writer thread."),
         Err(e) => {
             kill_switch.store(true, Ordering::SeqCst);
-            return Err(format!("Error waiting for writer thread: {:?}", e));
+            return Err(anyhow::anyhow!("Error waiting for writer thread: {:?}", e));
         }
     }
 
@@ -576,7 +589,9 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     // Check if any thread failed during processing
     if kill_switch.load(Ordering::SeqCst) {
-        return Err("Compression failed due to an error in one of the worker threads".to_string());
+        return Err(anyhow::anyhow!(
+            "Compression failed due to an error in one of the worker threads"
+        ));
     }
 
     info!("File compressed succesfully!");

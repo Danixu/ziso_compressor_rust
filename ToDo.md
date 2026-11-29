@@ -190,12 +190,17 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
 
 ## P3 — Calidad de código / arquitectura
 
-- [ ] **Extraer código duplicado entre compresor y descompresor**
+- [~] **Extraer código duplicado entre compresor y descompresor**
   - Reporter (~45 líneas), creación de workers, bucle de reordenación, escritura de índice.
-  - Módulos propuestos: `progress.rs`, `pipeline.rs`, `index.rs`.
+  - **`progress.rs`** (`Progress`/`ProgressGuard`) — Reporter **hecho**.
+  - **No cerrado**: `pipeline` no se re-wirea en todos los `spawn`; `index.rs` no se crea; `creación de workers`, `bucle de reordenación`, `escritura de índice` siguen teniendo código en `compressor`/`decompressor` (aunque reordenación ahora ring idéntico; P0#7 unificado; P2#1 `crossbeam`). `progress` extraído.
+  - Changelog `README.md` 1.0.1.
 
-- [ ] **Usar `thiserror`/`anyhow`**
+- [x] **Usar `thiserror`/`anyhow`**
   - Sustituir `Result<(), String>` y `Box<dyn Error>`; mejores mensajes y exit codes.
+  - **`anyhow`** (0.1.105): `main`, `compressor`, `decompressor` `anyhow::Result`; `open_*`. **`anyhow::anyhow!`, `anyhow::Error::msg`, `?`.** 
+  - **Clave**: `anyhow::Error` **no** `From<String>`; `.map_err(anyhow::Error::msg)`, `.map_err(|e| anyhow::Error::msg(format!(...)))`, `anyhow::anyhow!(...)`, no `.into()`. `.ok_or_else(anyhow::anyhow!...)`. 
+  - `context()` no usado. **`thiserror` no.** Changelog `README.md` 1.0.1.
 
 - [ ] **Pasar un `Config` con solo los campos necesarios**
   - En vez de `Args` completo; evitar `args.input.clone()`.
