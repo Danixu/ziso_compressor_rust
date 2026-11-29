@@ -87,7 +87,7 @@ pub fn compressor(
     header[20] = 1; // Format version (v1)
     header[21] = pos_shift; // Index alignment
     // The 22th and 23th bytes are reserved
-    trace!("ZSO Header {:?}", &header);
+    trace!("ZSO Header {:?}", header);
 
     // Write the header
     debug!("Writing the ZSO header into the output file");
@@ -230,7 +230,7 @@ pub fn compressor(
                                 };
 
                                 match res {
-                                    // Ok(size) the block was compressed sucessfully.
+                                    // Ok(size) the block was compressed successfully.
                                     // And their size is less than the original.
                                     Ok(comp_size) if comp_size < raw_block.len() => {
                                         // Extend the message block data with the buffer data

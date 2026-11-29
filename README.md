@@ -23,17 +23,25 @@ Download the latest binaries for your platform from the [GitHub releases page](h
 
 ### ⚠️ Note on MUSL vs glibc builds
 
-The MUSL build is statically linked and more portable. 
+The MUSL build is statically linked and more portable, but it is **not** equally fast in every mode. Re-tested on 2026-11-30 with the current 1.0.1 code on an i7-1355U (both targets built locally with `lto="thin"`, `codegen-units=1`, `strip=true`, final runs pinned to the same P-cores with `taskset` to avoid P/E-core bias):
 
-**P2 #8 re-test:** an earlier note claimed **12x slower builds**, but that referred to **`cargo build` time**, not execution. The problem being investigated here is **runtime** speed, and the **12x is not reproduced**. With `criterion` (`cargo bench`, `cargo bench --target x86_64-unknown-linux-musl`, same machine, `[[bench]] harness=false`): on an already-running benchmark, **glibc** `compress_8mib_nohc ~105.8 ms` vs **MUSL** `~104.1 ms`, `change ~ -1.6%`, `p = 0.00`, **performance improved**. Latest performance work (`with_capacity`, `--queue-size`, `QUEUE_TRANSFER_SIZE` `BufReader`/`BufWriter`, HashMap reorder, `SeqCst`, shared `Progress`, `u32_to_disk_u8(&[u32])`) may have closed the gap; **re-test `cargo bench` / `cargo bench --target x86_64-unknown-linux-musl` later**. 
+| Workload (64 MiB random, 4 threads unless noted) | glibc | MUSL |
+|---|---:|---:|
+| `--nohc -l 1` (LZ4 fast path) | 108–113 ms | 107–111 ms |
+| HC level 9 | 208–213 ms | 208–212 ms |
+| HC level 12 (default), 1 thread | 308–313 ms | 507–510 ms |
+| HC level 12 (default), 4 threads | 209–310 ms | 508–607 ms |
+| Decompression | 115 ms | 113 ms |
 
-The original **`cargo build`** note: MUSL ~80 s vs glibc ~9 s on an i7-1355U (manual); not re-measured; `criterion` measures **runtime**, not `cargo build`. Requires `musl` toolchain (`musl-gcc`/`zig cc`/`rustup target`). `lz4_flex`/`mimalloc` not required. 
+`cargo bench --bench compress_bench` (8 MiB, `--nohc`) gave glibc `106.20–107.36 ms` vs MUSL `104.17–104.42 ms` in two runs each: MUSL is ~2% faster there. That bench only covers the fast LZ4 path, so it does **not** predict HC level 12.
 
-If you use Linux with glibc (default), glibc is recommended; MUSL is about portability.
+**Why level 12 regresses on MUSL.** LZ4HC levels ≥ 10 use the optimal parser (`LZ4HC_compress_optimal`), which calls `memcpy` for many short copies. The generated machine code for `lz4hc.c` is identical in both targets (`.text` compared byte by byte), but a `memcpy` call costs ~9.7 ns on musl vs ~0.8–3.5 ns on glibc for 8–256 byte copies (microbenchmark with a volatile length). Linking the MUSL-compiled objects against glibc libc reproduces the glibc timings (~835 ms vs ~1190 ms in an isolated LZ4HC probe), so the difference is in libc, not in Rust or the compiler. The earlier **12x** figure was **`cargo build` time** (~80 s MUSL vs ~9 s glibc, not re-measured); it was never a runtime measurement and is not reproduced.
+
+Requires `musl` toolchain (`musl-gcc`/`zig cc`/`rustup target`). `lz4_flex`/`mimalloc` were not needed for either path.
 
 **Recommendation:**
-- Use **glibc build** if available on your system (faster, recommended)
-- Use **MUSL build** only if you need portability across different Linux distributions
+- Use the **glibc build** for normal workloads: the default HC level 12 is roughly 1.6–2.5x slower on MUSL.
+- Use the **MUSL build** for static portability across distributions, or if you only use `--nohc`, HC level ≤ 9 or decompression (all measured equal or slightly faster).
 
 ## Comparison with previous implementation
 
@@ -194,6 +202,9 @@ Apache License 2.0
 
 Bugfix release. No output format changes; previously-valid files are unaffected.
 
+- **Fix CI clippy failure on Rust 1.100** (P3): removed redundant `&` in three `trace!` calls (`useless_borrows_in_formatting`) and replaced `chunks_exact(4)` with `as_chunks::<4>()` (`chunks_exact_to_as_chunks`). The local 1.94 toolchain did not report these new lints.
+- **Corrected the MUSL runtime claim** (P2 #8): re-benchmarked with the current code. MUSL is ~2% faster on `--nohc`, equal on HC level 9 and decompression, but roughly **1.6–2.5x slower at the default HC level 12** (musl's `memcpy` in LZ4HC's optimal parser). The old "12x" was `cargo build` time, not runtime.
+- Fix a remaining `sucessfully` typo in a compressor comment.
 - **Fix silent output corruption in out-of-order reordering** (P0): a `Vec` ring indexed by `id % queue_size` could overwrite a still-needed block when several workers were in flight; now a `HashMap` keyed by real ID. `tests/reorder_corruption.rs`.
 - **Fix ZSO index overflow on very large files** (P0): checked `u32::try_from(pos >> pos_shift)` instead of an unchecked `as u32` cast.
 - **Fix 1–3 byte inputs** (P1): a short magic read is treated as a raw ISO instead of an opaque EOF error.
@@ -224,8 +235,8 @@ Bugfix release. No output format changes; previously-valid files are unaffected.
 - **`Config`** (P3 #3): `CompressConfig`/`DecompressConfig`; `compressor`/`decompressor` take only what they need. 
 - **`anyhow`** (P3 #2): `anyhow::Result`, `anyhow::Error`, `anyhow::anyhow!`, `anyhow::Error::msg`; no `Result<_,String>`/`Box<dyn Error>`. (`thiserror` not used.) 
 - **P3 #1 `progress.rs`**: shared `Progress`. 
-- **P2 #8 corrected**: runtime MUSL vs glibc, not `cargo build`; 12x not reproduced; `cargo bench --target`. MUSL **P2** note in MUSL section. 
-- **`criterion` benchmarks** (P2 #8): `criterion` dev-dependency; `benches/compress_bench.rs` (`harness=false`); `cargo bench`. (`ziso` is binary-only; drives `CARGO_BIN_EXE_ziso`.) MUSL glibc-vs-musl not measured here; `lz4_flex`/`mimalloc` not evaluated. 
+- **P2 #8 corrected**: runtime MUSL vs glibc, not `cargo build`; the 12x was build time; re-measured for 1.0.1 — HC level 12 regresses on MUSL, the other paths do not. See the MUSL section. 
+- **`criterion` benchmarks** (P2 #8): `criterion` dev-dependency; `benches/compress_bench.rs` (`harness=false`); `cargo bench`. (`ziso` is binary-only; drives `CARGO_BIN_EXE_ziso`.) MUSL/glibc A/B numbers are in the MUSL section; `lz4_flex`/`mimalloc` not evaluated. 
 - **MPMC via `crossbeam-channel`** (P2 #1): `std::sync::mpsc` -> `crossbeam_channel`; `bounded`; `recv`/`recv_timeout`; **no `Mutex<Receiver>`**; `RecvTimeoutError`. 
 - **Configurable queue memory** (P2 #2): `--queue-size` (`QUEUE_SIZE` default 32, `>=1`) for both crossbeam queues; memory ~ `queue_size * QUEUE_TRANSFER_SIZE`. 
 - **Bigger `BufReader`/`BufWriter`** (P2): `with_capacity(QUEUE_TRANSFER_SIZE, ...)` (2 MiB) instead of 8 KiB. 

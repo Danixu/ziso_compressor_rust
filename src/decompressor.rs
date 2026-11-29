@@ -66,7 +66,7 @@ pub fn decompressor(
     input_file
         .read_exact(&mut header)
         .map_err(|e| anyhow::Error::msg(format!("Cannot read the ZSO header: {}", e)))?;
-    trace!("ZSO header: {:?}", &header);
+    trace!("ZSO header: {:?}", header);
     // Check the magic string
     if &header[0..4] != b"ZISO" {
         return Err(anyhow::anyhow!(

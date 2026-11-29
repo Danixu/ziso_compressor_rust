@@ -112,7 +112,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 
 - [x] **`BufReader`/`BufWriter` buffers** — `with_capacity(QUEUE_TRANSFER_SIZE, ...)`.
 
-- [x] **MUSL slowness (runtime)** — `criterion` benchmarks, `cargo bench --target`; 12x not reproduced and it was never a `cargo build` runtime issue. `lz4_flex`/`mimalloc` not required.
+- [x] **MUSL slowness (runtime)** — re-tested with 1.0.1: MUSL ~2% faster on `--nohc`, equal on HC level 9 and decompression, but roughly 1.6–2.5x slower at default HC level 12 (musl `memcpy` in LZ4HC's optimal parser; identical generated code, difference is libc). The old 12x was `cargo build` time. `lz4_flex`/`mimalloc` not required.
 
 ---
 
@@ -143,7 +143,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 
 - [x] **Add `ci.yml`** — `fmt --check`, `clippy --all-targets -D warnings`, `test`, `build --release`, cache. No `cargo-fuzz` needed.
 
-- [x] **Resolve clippy warnings** — `cargo clippy --all-targets -- -D warnings` green.
+- [x] **Resolve clippy warnings** — `cargo clippy --all-targets -- -D warnings` green on 1.94; code also fixed for the 1.100 lints that broke CI (`useless_borrows_in_formatting`, `chunks_exact_to_as_chunks`).
 
 - [x] **Complete `Cargo.toml`** — `rust-version`, `repository`, `readme`, `keywords`, `categories`, `[profile.release]`, well-formed `rust-toolchain.toml`.
 

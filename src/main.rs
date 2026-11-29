@@ -361,7 +361,7 @@ fn is_compressed_file(file: &mut File) -> anyhow::Result<bool> {
         }
     }
 
-    trace!("Input file header: {:?}", &input_header);
+    trace!("Input file header: {:?}", input_header);
 
     let compressed = &input_header == b"ZISO";
 
