@@ -135,9 +135,11 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - **`block_size` es `u32`**, `args.block_size as usize`/`as u64` es seguro. **`as u32`** del índice (`(pos>>pos_shift) as u32`, `blocksize as u32`, `hdl_padding as usize`) no es `u64 as usize`. 
   - No hay test de 32-bit; se verifica `usize::try_from`. Changelog `README.md` 1.0.1.
 
-- [ ] **Detección de tipo solo por magic** — `src/main.rs:97-114`
+- [x] **Detección de tipo solo por magic** — `src/args.rs` + `src/main.rs`
   - Un ISO que empiece por "ZISO" se trata como ZSO.
-  - Arreglo: añadir `--compress`/`--decompress` para forzar.
+  - **Hecho**: `--compress` / `--decompress` (`default_value_t=false`, `conflicts_with`). `main::run` sigue llamando `is_compressed_file` (rechaza vacío + rebobina) pero su resultado `auto_compressed` se **sobrescribe**. `--decompress` fuerza `compressed=true`, `--compress` `false`. 
+  - Un `--decompress` forzado **sigue exigiendo un ZSO válido** (`decompressor` valida `ZISO` + cabecera); `--compress` no mira el magic de entrada. La auto-detección sin flag sigue como antes. (Complementa el hallazgo de P1#1.) 
+  - **Test**: `tests/force_compress_decompress.rs`. Changelog `README.md` 1.0.1.
 
 - [ ] **Validar `--block-size` múltiplo de 2048** — `src/args.rs:31-32`
   - Ahora acepta cualquier valor entre 2048 y 131072.

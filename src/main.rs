@@ -59,8 +59,19 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut input_file = open_input_file(&input_filename)?;
 
-    // Determine if file is compressed by checking header
-    let compressed = is_compressed_file(&mut input_file)?;
+    // Determine if file is compressed. Auto-detect by `ZISO` magic, but
+    // `--compress` / `--decompress` force it (an ISO starting with "ZISO" would
+    // otherwise be misdetected as a ZSO). `is_compressed_file` still rejects
+    // empty input and rewinds; a forced `--decompress` still requires a valid
+    // ZSO (checked by `decompressor`).
+    let auto_compressed = is_compressed_file(&mut input_file)?;
+    let compressed = if args.decompress {
+        true
+    } else if args.compress {
+        false
+    } else {
+        auto_compressed
+    };
     debug!("Compressed?: {}", compressed);
 
     // Generate output filename if not provided

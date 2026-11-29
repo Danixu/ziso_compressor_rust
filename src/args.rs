@@ -37,6 +37,17 @@ pub struct Args {
     /// HDL Fix to avoid a bug in the hdl_dump
     #[arg(long, default_value_t = false)]
     pub hdl_fix: bool,
+
+    /// Force compression, even if the input starts with the `ZISO` magic.
+    /// Overrides automatic magic detection. Conflicts with `--decompress`.
+    #[arg(long, default_value_t = false, conflicts_with = "decompress")]
+    pub compress: bool,
+
+    /// Force decompression. Overrides automatic magic detection
+    /// (`main::is_compressed_file`). Conflicts with `--compress`.
+    /// The input still has to be a valid ZSO.
+    #[arg(long, default_value_t = false, conflicts_with = "compress")]
+    pub decompress: bool,
 }
 
 // Simple function to return the number of available cores in the system
