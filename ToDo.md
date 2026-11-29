@@ -56,9 +56,15 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - No hay test que fuerce el fallo de `spawn`; la garantía es estructural (sin `unwrap` sobre el `io::Result`, sin `is_err` seguido de `unwrap`, sin `thread::spawn` que paniquea).
   - Changelog: `README.md` 1.0.1.
 
-- [ ] **Errores del writer no se propagan** — `src/compressor.rs:524-534` (índice), `560-562` (flush), `540-556` (HDL); `src/decompressor.rs:466-469` (flush)
+- [x] **Errores del writer no se propagan** — `src/compressor.rs`; `src/decompressor.rs`
   - Solo se loguean; puede imprimir "success" con el índice corrupto o el archivo incompleto.
-  - Arreglo: devolver `Result` desde el hilo o activar `kill_switch` y comprobarlo al final.
+  - **Hecho** (arreglo elegido: **activar `kill_switch` y comprobarlo al final**; `kill_switch` ya se verifica tras `join` antes de "success"). Se activa `writer_kill_switch` en:
+    - compresor: `seek(SeekFrom::Start(24))` rewind del índice, `write_all(&index_table_u8)`, HDL `seek` + `write_all(padding)`, `output_file.flush()`; 
+    - descompresor: `output_file.flush()`;
+  - (los `write_all` de bloque ya activaban `writer_kill_switch`, y los `seek`/`write` del `HDL` de compresor también).
+  - El `let _ = output_file.write_all(&header)` se cambia por `write_all(...).map_err(...)?`.
+  - **Test**: `tests/writer_errors.rs` (`#[cfg(target_os="linux")]`): salida a `/dev/full` (`ENOSPC`) → no éxito + **no** imprime "success". (`--threads 0` ya protegido por paso 6; la creación de hilos por paso 7.)
+  - Changelog: `README.md` 1.0.1.
 
 ---
 

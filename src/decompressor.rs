@@ -569,6 +569,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             // Flush the output file to ensure all data is written to disk
             if let Err(e) = output_file.flush() {
                 error!("Error flushing output file: {}", e);
+                writer_kill_switch.store(true, Ordering::Release);
             }
         });
 

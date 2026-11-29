@@ -72,7 +72,9 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     // Write the header
     debug!("Writting the ZSO header into the output file");
-    let _ = output_file.write_all(&header);
+    output_file
+        .write_all(&header)
+        .map_err(|e| format!("Error writing the ZSO header: {e}"))?;
 
     // Write the empty index to reserve the space
     debug!("Reserving the index data space in the output file");
@@ -529,6 +531,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             // Rewind to the index position
             if let Err(e) = output_file.seek(SeekFrom::Start(24)) {
                 error!("There was an error rewinding to the index position: {}", e);
+                writer_kill_switch.store(true, Ordering::Release);
                 return;
             }
 
@@ -536,6 +539,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             let index_table_u8 = u32_to_disk_u8(&index_table);
             if let Err(e) = output_file.write_all(&index_table_u8) {
                 error!("Error writing index table: {}", e);
+                writer_kill_switch.store(true, Ordering::Release);
                 return;
             }
 
@@ -566,6 +570,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
             if let Err(e) = output_file.flush() {
                 error!("Error flushing output file: {}", e);
+                writer_kill_switch.store(true, Ordering::Release);
             }
         });
 
