@@ -179,9 +179,11 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - 8 KB para lecturas/escrituras de 2 MB aportan poco.
   - **Hecho**: `BufReader::with_capacity(QUEUE_TRANSFER_SIZE, ...)` + `BufWriter::with_capacity(QUEUE_TRANSFER_SIZE, ...)` (2 MiB), en lugar de `new`. (No `File` directo; la alternativa se deja.) Changelog `README.md` 1.0.1.
 
-- [ ] **Investigar la lentitud del build MUSL** (12x según el README)
+- [~] **Investigar la lentitud del build MUSL** (12x según el README)
   - Allocator, flags de `lzzzz` o valorar `lz4_flex`.
-  - Añadir benchmarks con `criterion` en vez de números manuales.
+  - **`criterion` añadido** (0.8.2 dev-dep; `benches/compress_bench.rs`, `[[bench]] harness=false`, `cargo bench`; `compress_8mib_nohc` ~105 ms aquí, **glibc**, no es `cargo build` MUSL ni compara con el 12x). 
+  - **No medido**: MUSL vs glibc (no hay `musl-gcc`/target aquí), allocator (`mimalloc`...), `lz4_flex`, `lzzzz` flags. No se inventa causa. (`criterion` **sí** está vendoreado; `cargo add criterion` funciona.)
+  - `ziso` binario-only → bench usa `CARGO_BIN_EXE_ziso`. Changelog `README.md` 1.0.1.
 
 ---
 
