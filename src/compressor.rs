@@ -7,7 +7,6 @@ use super::utils::{padding_calculator, u32_to_disk_u8};
 use log::{debug, error, info, trace};
 use lzzzz::{lz4, lz4_hc};
 use std::cmp;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +21,8 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
         .metadata()
         .map_err(|e| format!("Error reading the input file metadata: {}", e))?;
 
-    let mut input_file = BufReader::new(input_file);
-    let mut output_file = BufWriter::new(output_file);
+    let mut input_file = BufReader::with_capacity(QUEUE_TRANSFER_SIZE, input_file);
+    let mut output_file = BufWriter::with_capacity(QUEUE_TRANSFER_SIZE, output_file);
 
     debug!("Getting input metadata");
 
@@ -197,7 +196,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                                 start_block: message.start_block,
                                 compressed: vec![false; blocks_number],
                                 blocksize: vec![0; blocks_number],
-                                data: Vec::new(),
+                                data: Vec::with_capacity(queue_real_size),
                             };
                             for i in 0..blocks_number {
                                 trace!("Working on block {}", i);
@@ -384,7 +383,9 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             // Variable to keep the blocks order
             let mut expected_id = 0;
             // Temporal buffer for the block ordering
-            let mut out_of_order_buffer: HashMap<usize, MessageBlock> = HashMap::new();
+            // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
+            let mut out_of_order_buffer: Vec<Option<MessageBlock>> =
+                std::iter::repeat_with(|| None).take(QUEUE_SIZE).collect();
 
             // Variable to know the current header position
             let mut index_pos = 0;
@@ -435,7 +436,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                             }
 
                             // Check if the next blocks are in the ordering buffer
-                            while let Some(buffered_data) = out_of_order_buffer.remove(&expected_id)
+                            while let Some(buffered_data) = out_of_order_buffer[expected_id % QUEUE_SIZE].take()
                             {
                                 debug!("Writing the block {} from the buffer with size {}", expected_id, buffered_data.data.len());
                                 // If the next block was waiting in the buffer, then write it into the file
@@ -474,7 +475,8 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                                 block.id, expected_id
                             );
                             // If the block doesn't matches the expected block then store it in the ordering buffer.
-                            out_of_order_buffer.insert(block.id, block);
+                            let block_id = block.id;
+                            out_of_order_buffer[block_id % QUEUE_SIZE] = Some(block);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {

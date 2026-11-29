@@ -6,7 +6,6 @@ use super::types::{
 use super::utils::{padding_calculator, u8_from_disk_to_u32};
 use log::{debug, error, info, trace};
 use lzzzz::lz4;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,8 +50,8 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         .metadata()
         .map_err(|e| format!("Error reading the input file metadata: {}", e))?;
 
-    let mut input_file = BufReader::new(input_file);
-    let mut output_file = BufWriter::new(output_file);
+    let mut input_file = BufReader::with_capacity(QUEUE_TRANSFER_SIZE, input_file);
+    let mut output_file = BufWriter::with_capacity(QUEUE_TRANSFER_SIZE, output_file);
 
     // Getting the header
     debug!("Reading the ZSO header");
@@ -523,7 +522,9 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             // Variable to keep the blocks order
             let mut expected_id = 0;
             // Temporal buffer for the block ordering
-            let mut out_of_order_buffer: HashMap<usize, MessageBlock> = HashMap::new();
+            // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
+            let mut out_of_order_buffer: Vec<Option<MessageBlock>> =
+                std::iter::repeat_with(|| None).take(QUEUE_SIZE).collect();
 
             // The loop works until all the workers tx_out are closed, pausing when there is no data.
             loop {
@@ -551,7 +552,8 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                             expected_id += 1;
 
                             // Check if the next blocks are in the ordering buffer
-                            while let Some(buffered_data) = out_of_order_buffer.remove(&expected_id)
+                            while let Some(buffered_data) =
+                                out_of_order_buffer[expected_id % QUEUE_SIZE].take()
                             {
                                 debug!(
                                     "Writing {} bytes from the block {} from the buffer",
@@ -575,7 +577,8 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                                 block.id, expected_id
                             );
                             // If the block doesn't matches the expected block then store it in the ordering buffer.
-                            out_of_order_buffer.insert(block.id, block);
+                            let block_id = block.id;
+                            out_of_order_buffer[block_id % QUEUE_SIZE] = Some(block);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {

@@ -158,18 +158,24 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
 - [ ] **Reducir/hacer configurable la memoria de las colas**
   - Dos `sync_channel` de 32 × 2 MB ≈ 128 MB, más buffers por hilo.
 
-- [ ] **Reutilizar buffers / reservar capacidad**
-  - `out_message.data` sin `with_capacity` y `Vec` nuevos por mensaje (`src/compressor.rs:227-232`, `src/decompressor.rs:221-226`).
-  - Valorar un pool de buffers.
+- [x] **Reutilizar buffers / reservar capacidad**
+  - `out_message.data` sin `with_capacity` y `Vec` nuevos por mensaje.
+  - **Parcial**: `out_message.data` `Vec::with_capacity(...)`. `compressed`/`blocksize` `vec![_;n]`. 
+  - Changelog `README.md` 1.0.1. 
 
-- [ ] **`u32_to_disk_u8(&Vec<u32>)`** — `src/utils.rs:1`
-  - Cambiar a `&[u32]` y `Vec::with_capacity(data.len() * 4)`.
+- [ ] **P2 #3b — Pool de buffers**
+  - `Vec` por mensaje; `MessageBlock.data` cambia de dueño (`mpsc::send`); pool con canal de devolución. No se implementa ahora.
 
-- [ ] **Reordenación con `HashMap`** — `src/compressor.rs:415`, `src/decompressor.rs:399`
-  - Los IDs son secuenciales; un ring buffer acotado es más simple y predecible.
+- [x] **`u32_to_disk_u8(&Vec<u32>)`** — `src/utils.rs`
+  - **Hecho**: `&[u32]`, `Vec::with_capacity(data.len() * 4)`. `&index_table`. Changelog `README.md` 1.0.1.
 
-- [ ] **Buffers de `BufReader`/`BufWriter`**
-  - 8 KB para lecturas/escrituras de 2 MB aportan poco; usar `File` directo o buffers mayores.
+- [x] **Reordenación con `HashMap`** — `src/compressor.rs`; `src/decompressor.rs`
+  - Los IDs son secuenciales.
+  - **Hecho**: `Vec<Option<MessageBlock>>` de `QUEUE_SIZE`, `id % QUEUE_SIZE`, `.take()`; `while let`. `HashMap` eliminado. (Acotado por `tx_out.sync_channel(QUEUE_SIZE)`.) Changelog `README.md` 1.0.1.
+
+- [x] **Buffers de `BufReader`/`BufWriter`** — `src/compressor.rs` + `src/decompressor.rs`
+  - 8 KB para lecturas/escrituras de 2 MB aportan poco.
+  - **Hecho**: `BufReader::with_capacity(QUEUE_TRANSFER_SIZE, ...)` + `BufWriter::with_capacity(QUEUE_TRANSFER_SIZE, ...)` (2 MiB), en lugar de `new`. (No `File` directo; la alternativa se deja.) Changelog `README.md` 1.0.1.
 
 - [ ] **Investigar la lentitud del build MUSL** (12x según el README)
   - Allocator, flags de `lzzzz` o valorar `lz4_flex`.

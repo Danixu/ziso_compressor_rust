@@ -189,6 +189,11 @@ Bugfix release. No output format changes; previously-valid files are unaffected.
 - **Force compress/decompress** (P1): `--compress` / `--decompress` (`conflicts_with`); an ISO starting with `ZISO` can be forced to compress; `is_compressed_file` is still called (reject empty + rewind) but its result is overridden; forced `--decompress` still requires a valid ZSO. `tests/force_compress_decompress.rs`. 
 - **No truncating `u64 as usize`** (P1): `total_blocks` via `u64::div_ceil` + `usize::try_from`; `read_bytes_left` (u64) -> `usize::try_from(..).unwrap_or(usize::MAX)`; reserve-index `(total_blocks + 1) * 4` checked + `i64::try_from`. 
 - **Fix `--nohc` with level 12** (P1): `lz4_acceleration(level)` (single source, `types.rs`) maps level 1-12 to `1..=LZ4_MAX_ACCELERATION`, `clamp(1, MAX)`; never 0 (LZ4 would use 1 anyway) and nothing wrong displayed; `compressor` + `print_operation_info`. 
+- **Bigger `BufReader`/`BufWriter`** (P2): `with_capacity(QUEUE_TRANSFER_SIZE, ...)` (2 MiB) instead of 8 KiB. 
+- **Ring buffer for out-of-order reordering** (P2): `Vec<Option<MessageBlock>>` of `QUEUE_SIZE`, `id % QUEUE_SIZE`, `.take()`; `HashMap` removed. 
+- **P2 #3b pool of buffers**: separate (ownership + recycle channel); not done. 
+- **`with_capacity` on message buffers** (P2): `out_message.data` reserved. 
+- **`u32_to_disk_u8(&[u32])` + `with_capacity`** (P2): take a slice, preallocate `len*4`. 
 - **Consistent `kill_switch` ordering** (P1): `Ordering::SeqCst` for every `store`/`load` (was `store(Release)` + `load(Relaxed)`); no `Relaxed`/`Release`/`Acquire` remain. `kill_switch` is one-way; `SeqCst` removes the need to reason about ordering (cheap vs I/O). 
 - **Reject empty (0-byte) input with a specific error** (P1): `is_compressed_file` checks `metadata().len()==0`, `compressor` rejects empty; no 0-byte ZSO, no `.tmp`; clear message instead of `read_exact` EOF. `tests/empty_input.rs`. 
 - **Atomic output / no partial file on error** (P1): write `<output>.tmp` (sibling, same filesystem, not `/tmp`), `sync_all`, `rename`; real output is never truncated; `.tmp` removed on error; reject `input == temp`. (Ctrl+C signal cleanup not wired.) `tests/atomic_output.rs`.

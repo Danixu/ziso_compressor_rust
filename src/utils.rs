@@ -1,5 +1,6 @@
-pub fn u32_to_disk_u8(data: &Vec<u32>) -> Vec<u8> {
-    let mut output: Vec<u8> = Vec::new();
+pub fn u32_to_disk_u8(data: &[u32]) -> Vec<u8> {
+    // Pre-allocate exact size; accept any slice, not just `&Vec<u32>`.
+    let mut output: Vec<u8> = Vec::with_capacity(data.len() * 4);
     for value in data {
         output.extend_from_slice(&value.to_le_bytes());
     }
