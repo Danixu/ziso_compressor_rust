@@ -183,6 +183,7 @@ Bugfix release. No output format changes; previously-valid files are unaffected.
 - **Fix decompressor not seeking to compressed-data start** after the index, which misaligned every read when `pos_shift=3/4`.
 - **Fix `input == output` destroying the input**: canonicalize input and output and reject when they refer to the same file, before truncating output (with or without `--force`).
 - **Fix `--threads 0` hanging or producing invalid output**: `threads` must be `>= 1` (clap `value_parser`, plus a guard before any worker is started).
+- **Fix panics when thread creation fails**: `thread::Builder::spawn(...).map_err(...)?` for worker/reader/writer/reporter threads; removed `is_err()` + `unwrap()`; `reporter_thread.join()` no longer `unwrap()`. (The reporter thread now uses `thread::Builder`, since `thread::spawn` panics if the OS cannot create a thread.)
 - Add regression tests (`tests/`, unit tests) and run `cargo fmt`/`clippy`.
 
 ### 1.0.0

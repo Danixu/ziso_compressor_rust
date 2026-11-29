@@ -50,9 +50,11 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - **Tests**: `tests/threads_zero.rs` (`--threads 0`/`-t 0` en compresión y descompresión → error + sin salida; `--threads 1` funciona).
   - Changelog: `README.md` 1.0.1.
 
-- [ ] **Panics si falla la creación de hilos** — `src/compressor.rs:333,572,588`; `src/decompressor.rs:288,480,504`
-  - Se hace `is_err()` y luego `unwrap()`; si `spawn` falla, el programa paniquea.
-  - Arreglo: propagar con `?` / `map_err`.
+- [x] **Panics si falla la creación de hilos** — `src/compressor.rs`; `src/decompressor.rs`
+  - Se hace `is_err()` y luego `unwrap()`; si `spawn` falla, el programa paniquea. En `decompressor`, `is_err()` no hace `return` y `unwrap()` paniquea igualmente; `thread::spawn` del reporter paniquea si el SO no crea el hilo; `reporter_thread.join().unwrap()`.
+  - **Hecho**: `thread::Builder::new().name(...).spawn(...).map_err(...)?` (`compressor`/`decompressor` devuelven `Result<(), String>`); eliminados `is_err()`+`unwrap()`, y `workers.push(worker?)`. `reader_thread`/`writer_thread` ya son `JoinHandle`, no `Result`. `reporter` usa `thread::Builder` + `?`; `reporter_thread.join()` no `unwrap`. (La sugerencia exacta del todo `propagar con ? / map_err` queda cumplida.)
+  - No hay test que fuerce el fallo de `spawn`; la garantía es estructural (sin `unwrap` sobre el `io::Result`, sin `is_err` seguido de `unwrap`, sin `thread::spawn` que paniquea).
+  - Changelog: `README.md` 1.0.1.
 
 - [ ] **Errores del writer no se propagan** — `src/compressor.rs:524-534` (índice), `560-562` (flush), `540-556` (HDL); `src/decompressor.rs:466-469` (flush)
   - Solo se loguean; puede imprimir "success" con el índice corrupto o el archivo incompleto.

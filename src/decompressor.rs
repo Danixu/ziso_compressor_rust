@@ -155,50 +155,56 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     let reporter_original_bytes = Arc::clone(&original_bytes);
     let reporter_total_blocks = (index_table.len() - 1) as usize;
     let reporter_kill_switch_clone = Arc::clone(&reporter_kill_switch);
-    let reporter_thread = thread::spawn(move || {
-        let mut last_percentage = 0;
-        loop {
-            if reporter_kill_switch_clone.load(Ordering::Relaxed) {
-                // Asegurarse de que se imprima el 100% antes de terminar
-                let final_comp = reporter_compressed_bytes.load(Ordering::Relaxed);
-                let final_orig = reporter_original_bytes.load(Ordering::Relaxed);
-                let ratio = if final_comp > 0 {
-                    (final_comp as f64 / final_orig as f64) * 100.0
+    let reporter_thread = thread::Builder::new()
+        .name("Reporter".to_string())
+        .spawn(move || {
+            let mut last_percentage = 0;
+            loop {
+                if reporter_kill_switch_clone.load(Ordering::Relaxed) {
+                    // Asegurarse de que se imprima el 100% antes de terminar
+                    let final_comp = reporter_compressed_bytes.load(Ordering::Relaxed);
+                    let final_orig = reporter_original_bytes.load(Ordering::Relaxed);
+                    let ratio = if final_comp > 0 {
+                        (final_comp as f64 / final_orig as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    print!("\rProcessed: 100% | Compression ratio: {:.2}%", ratio);
+                    std::io::Write::flush(&mut std::io::stdout()).unwrap();
+                    println!(); // Nueva línea al final
+                    break;
+                }
+                let current_processed = reporter_processed_blocks.load(Ordering::Relaxed);
+                let percentage = if current_processed >= reporter_total_blocks {
+                    100
+                } else {
+                    (current_processed * 100) / reporter_total_blocks
+                };
+
+                let comp = reporter_compressed_bytes.load(Ordering::Relaxed);
+                let orig = reporter_original_bytes.load(Ordering::Relaxed);
+                let ratio = if comp > 0 {
+                    (comp as f64 / orig as f64) * 100.0
                 } else {
                     0.0
                 };
-                print!("\rProcessed: 100% | Compression ratio: {:.2}%", ratio);
-                std::io::Write::flush(&mut std::io::stdout()).unwrap();
-                println!(); // Nueva línea al final
-                break;
+
+                if percentage > last_percentage {
+                    print!(
+                        "\rProcessed: {}% | Compression ratio: {:.2}%",
+                        percentage, ratio
+                    );
+                    std::io::Write::flush(&mut std::io::stdout()).unwrap();
+                    last_percentage = percentage;
+                }
+
+                thread::sleep(Duration::from_millis(100));
             }
-            let current_processed = reporter_processed_blocks.load(Ordering::Relaxed);
-            let percentage = if current_processed >= reporter_total_blocks {
-                100
-            } else {
-                (current_processed * 100) / reporter_total_blocks
-            };
-
-            let comp = reporter_compressed_bytes.load(Ordering::Relaxed);
-            let orig = reporter_original_bytes.load(Ordering::Relaxed);
-            let ratio = if comp > 0 {
-                (comp as f64 / orig as f64) * 100.0
-            } else {
-                0.0
-            };
-
-            if percentage > last_percentage {
-                print!(
-                    "\rProcessed: {}% | Compression ratio: {:.2}%",
-                    percentage, ratio
-                );
-                std::io::Write::flush(&mut std::io::stdout()).unwrap();
-                last_percentage = percentage;
-            }
-
-            thread::sleep(Duration::from_millis(100));
-        }
-    });
+        })
+        .map_err(|e| {
+            kill_switch.store(true, Ordering::Relaxed);
+            format!("There was an error creating the reporter thread: {e}")
+        })?;
 
     // We get the max number of blocks to read. In case that they are uncompressed, will almost fit the buffer.
     // Will keep the size under control in the output buffer
@@ -379,11 +385,11 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                     }
                 }
             });
-        if worker.is_err() {
-            error!("There was an error creating the workers threads!");
+        let worker = worker.map_err(|e| {
             kill_switch.store(true, Ordering::Relaxed);
-        }
-        workers.push(worker.unwrap());
+            format!("There was an error creating the workers threads: {e}")
+        })?;
+        workers.push(worker);
     }
 
     // Drop the output queue. This will allow the writer to detect when there's no more data (workers will drop the tx_out too).
@@ -484,11 +490,6 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             }
         });
 
-    if reader_thread.is_err() {
-        error!("There was an error creating the reader thread!");
-        kill_switch.store(true, Ordering::Relaxed);
-    }
-
     // Clone the kill_switch
     let writer_kill_switch = Arc::clone(&kill_switch);
     // Initialize the writter
@@ -571,16 +572,18 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             }
         });
 
-    if writer_thread.is_err() {
-        error!("There was an error creating the writer thread!");
+    let writer_thread = writer_thread.map_err(|e| {
         kill_switch.store(true, Ordering::Relaxed);
-        return Err("Error creating writer thread".to_string());
-    }
+        format!("Error creating writer thread: {e}")
+    })?;
 
     // Wait for every thread and then finalize the program
     // Wait for the reader thread to finish
     let reader_result = reader_thread
-        .unwrap()
+        .map_err(|e| {
+            kill_switch.store(true, Ordering::Relaxed);
+            format!("Error creating reader thread: {e}")
+        })?
         .join()
         .map_err(|_| "Reader thread panicked".to_string());
 
@@ -603,7 +606,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     }
 
     // Wait for the writer thread to finish
-    match writer_thread.unwrap().join() {
+    match writer_thread.join() {
         Ok(_) => debug!("Writer thread finished successfully"),
         Err(_) => {
             kill_switch.store(true, Ordering::Release);
@@ -613,7 +616,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
     // Ensure the reporter thread is stopped
     reporter_kill_switch.store(true, Ordering::Relaxed);
-    reporter_thread.join().unwrap();
+    let _ = reporter_thread.join();
 
     // Check if any thread failed during processing
     if kill_switch.load(Ordering::Relaxed) {
