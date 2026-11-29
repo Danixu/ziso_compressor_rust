@@ -98,8 +98,10 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
   - **Done**: `--queue-size` (`QUEUE_SIZE=32`, `>=1`); `QUEUE_TRANSFER_SIZE=2MiB`. Not measured.
 - [x] **Reuse buffers / reserve capacity**
   - `out_message.data.with_capacity`, `u32_to_disk_u8`, `BufReader/Writer::with_capacity`. **No `Vec` pool.**
-- [ ] **P2 #3b — Buffer pool**
-  - `Vec` per message; `MessageBlock.data` ownership; recycle channel. Not done.
+- [x] **P2 #3b — Buffer pool** (prototyped, benchmarked, **rejected**)
+  - A real A/B prototype was written: two `crossbeam::unbounded` recycle channels returned the 2 MiB input `Vec` (worker -> reader) and the compressed output `Vec` (writer -> workers) with `try_recv`/`try_send` + `clear`. 
+  - `criterion` A/B, same binary, glibc, `--nohc -l 1 --threads 4`: **8 MiB** no-pool `106.67 ms` vs pool `106.28 ms` (~0.4%, noise); **64 MiB** no-pool `114.09 ms` vs pool `116.27 ms` (**pool ~1.9% slower**, non-overlapping confidence intervals). 
+  - Why: 2 MiB allocations are `mmap`/`munmap`, cheap enough here; the channel round-trip costs more than the allocations it saves. **Reverted** — no pool ships; `with_capacity` stays. Closed with evidence, not left as "not done".
 - [x] **`u32_to_disk_u8(&[u32])` + `with_capacity`** — `src/utils.rs`
 - [x] **Reordering `HashMap` -> ring buffer** — `Vec<Option<MessageBlock>>`, `id % queue_size`. 
 - [x] **`BufReader`/`BufWriter` buffers** — `with_capacity(QUEUE_TRANSFER_SIZE, ...)`. 
@@ -139,7 +141,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 1. **P0 hotfix** (done): index mask, `--hdl-fix`, `padding_calculator`, input==output, `--threads>=1`, raw-block padding. 
 2. **P1 robustness** (done): header/index validation, writer errors, deadlock, empty file, `Progress`, `kill_switch`, `block_size`, magic, atomic output. 
 3. **Tests + CI**: CI, clippy `-D warnings`, fmt. 
-4. **Remaining P2/P3**: buffer pool, message types, README, `Cargo.toml`, release, `deny(unsafe_code)`, etc. 
+4. **P2/P3**: buffer pool benchmarked and rejected; message types, README, `Cargo.toml`, release, UX options done. Only `deny(unsafe_code)` intentionally not applied (needs `libc`/FFI). 
 
 ## Global acceptance criteria
 

@@ -208,7 +208,7 @@ Bugfix release. No output format changes; previously-valid files are unaffected.
 - **Configurable queue memory** (P2 #2): `--queue-size` (`QUEUE_SIZE` default 32, `>=1`) for both `sync_channel`s + reorder ring; memory ~ `queue_size * QUEUE_TRANSFER_SIZE`. 
 - **Bigger `BufReader`/`BufWriter`** (P2): `with_capacity(QUEUE_TRANSFER_SIZE, ...)` (2 MiB) instead of 8 KiB. 
 - **Ring buffer for out-of-order reordering** (P2): `Vec<Option<MessageBlock>>` of `QUEUE_SIZE`, `id % QUEUE_SIZE`, `.take()`; `HashMap` removed. 
-- **P2 #3b pool of buffers**: separate (ownership + recycle channel); not done. 
+- **P2 #3b pool of buffers (benchmarked, rejected)**: a real recycle-channel prototype (input + output `Vec`s) was measured with `criterion`; no pool ships. 8 MiB: `106.67 ms` without vs `106.28 ms` with (~0.4%, noise). 64 MiB: `114.09 ms` without vs `116.27 ms` with (**~1.9% slower**, non-overlapping CIs). The channel round-trip costs more than the `mmap`/`munmap` it saves; `with_capacity` is kept. 
 - **`with_capacity` on message buffers** (P2): `out_message.data` reserved. 
 - **`u32_to_disk_u8(&[u32])` + `with_capacity`** (P2): take a slice, preallocate `len*4`. 
 - **Consistent `kill_switch` ordering** (P1): `Ordering::SeqCst` for every `store`/`load` (was `store(Release)` + `load(Relaxed)`); no `Relaxed`/`Release`/`Acquire` remain. `kill_switch` is one-way; `SeqCst` removes the need to reason about ordering (cheap vs I/O). 
