@@ -30,8 +30,8 @@ pub struct Args {
     #[arg(long = "nohc", default_value_t = false)]
     pub disable_hc: bool,
 
-    /// The size of every block in the ZSO file (2048-131072)(recommended 2048 for HDL).
-    #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u32).range(2048..=131072))]
+    /// The size of every block in the ZSO file (2048-131072, multiple of 2048)(recommended 2048 for HDL).
+    #[arg(long, default_value_t = 2048, value_parser = parse_block_size)]
     pub block_size: u32,
 
     /// HDL Fix to avoid a bug in the hdl_dump
@@ -48,6 +48,22 @@ pub struct Args {
     /// The input still has to be a valid ZSO.
     #[arg(long, default_value_t = false, conflicts_with = "compress")]
     pub decompress: bool,
+}
+
+/// Clap value parser: `--block-size` must be `2048..=131072` AND a multiple of 2048.
+fn parse_block_size(value: &str) -> Result<u32, String> {
+    let size: u32 = value
+        .parse()
+        .map_err(|_| format!("'{value}' is not a valid block size"))?;
+
+    if !(2048..=131072).contains(&size) {
+        return Err("block size must be between 2048 and 131072".to_string());
+    }
+    if size % 2048 != 0 {
+        return Err("block size must be a multiple of 2048".to_string());
+    }
+
+    Ok(size)
 }
 
 // Simple function to return the number of available cores in the system

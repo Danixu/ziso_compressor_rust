@@ -141,8 +141,11 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - Un `--decompress` forzado **sigue exigiendo un ZSO válido** (`decompressor` valida `ZISO` + cabecera); `--compress` no mira el magic de entrada. La auto-detección sin flag sigue como antes. (Complementa el hallazgo de P1#1.) 
   - **Test**: `tests/force_compress_decompress.rs`. Changelog `README.md` 1.0.1.
 
-- [ ] **Validar `--block-size` múltiplo de 2048** — `src/args.rs:31-32`
+- [x] **Validar `--block-size` múltiplo de 2048** — `src/args.rs`
   - Ahora acepta cualquier valor entre 2048 y 131072.
+  - **Hecho**: `parse_block_size` (clap `value_parser`, sustituye `value_parser!(u32).range`): número, `2048..=131072`, **`% 2048 == 0`**; `default_value_t = 2048`. 
+  - (El `block_size` **de cabecera** ZSO sigue validado en P1#1: `!=0`, `pos_shift`, etc.; un `.zso` externo no requiere aquí `%2048`, pero esta herramienta lo produce.) 
+  - **Test**: `tests/block_size.rs`. Changelog `README.md` 1.0.1.
 
 ---
 
