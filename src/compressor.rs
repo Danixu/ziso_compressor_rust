@@ -32,9 +32,16 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
         return Err("The input file is empty (0 bytes); nothing to compress.".to_string());
     }
 
-    // Calculate the number of blocks in the file
-    let total_blocks: usize =
-        (input_metadata.len() as usize + (args.block_size - 1) as usize) / args.block_size as usize;
+    // Calculate the number of blocks in the file. `block_size` is `u32`, but
+    // `original_size` is `u64`; `div_ceil` on `u64`, then `usize::try_from`.
+    // Never `original_size as usize` (truncates on 32-bit targets).
+    let total_blocks_u64 = input_metadata.len().div_ceil(args.block_size as u64);
+    let total_blocks: usize = usize::try_from(total_blocks_u64).map_err(|_| {
+        format!(
+            "The input file is too large: {} blocks does not fit in usize on this platform",
+            total_blocks_u64
+        )
+    })?;
     debug!("Number of blocks: {:?}", total_blocks);
     debug!("Last block size: {:?}", {
         if (input_metadata.len() % args.block_size as u64) == 0 {
@@ -85,7 +92,15 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
     // Write the empty index to reserve the space
     debug!("Reserving the index data space in the output file");
     output_file
-        .seek(SeekFrom::Current(((total_blocks + 1) * 4) as i64))
+        .seek(SeekFrom::Current(
+            i64::try_from(
+                total_blocks
+                    .checked_add(1)
+                    .and_then(|n| n.checked_mul(4))
+                    .ok_or_else(|| "Index table size overflow".to_string())?,
+            )
+            .map_err(|_| "Index table size does not fit in i64".to_string())?,
+        ))
         .map_err(|e| format!("Error reserving the output index space: {}", e))?;
 
     // Align the file to the pos_shift
@@ -319,7 +334,8 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                     return;
                 }
 
-                let to_read: usize = cmp::min(read_bytes_left as usize, queue_real_size);
+                let remaining = usize::try_from(read_bytes_left).unwrap_or(usize::MAX);
+                let to_read: usize = cmp::min(remaining, queue_real_size);
                 let mut data = vec![0; to_read];
 
                 debug!("Reading the {} block with a size of {}", id, to_read);

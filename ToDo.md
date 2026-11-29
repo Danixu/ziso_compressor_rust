@@ -129,8 +129,11 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - **Hecho**: `lz4_acceleration(level)` (fuente única) = `(MAX - (level-1)*MAX/11).clamp(1, MAX)`, `MAX = LZ4_MAX_ACCELERATION = 64`, nunca `0`, nunca `>MAX`; nivel1→MAX, nivel12→1. Usada por `compressor` y `print_operation_info`. `as i32` sobre fórmula no-negativa.
   - **Test**: `types::tests::lz4_acceleration_is_clamped_and_monotonic` (nivel1→64, nivel12→1, `1..=12` acotado, `clamp` fuera de rango). Verificado `--nohc -l 12` → `LZ4 acceleration: 1`. Changelog `README.md` 1.0.1.
 
-- [ ] **Casts `u64 as usize`** — `src/compressor.rs:28-29,78`
-  - Pueden truncar en 32 bits; usar `u64`/`try_into`.
+- [x] **Casts `u64 as usize`** — `src/compressor.rs`
+  - Pueden truncar en 32 bits.
+  - **Hecho**: `total_blocks` = `input_metadata.len().div_ceil(args.block_size as u64)` (u64) → `usize::try_from(...)` con error; no `original_size as usize`. `read_bytes_left` (u64) → `usize::try_from(...).unwrap_or(usize::MAX)`. `SeekFrom::Current` `(total_blocks+1)*4` con `checked_add`/`checked_mul` + `i64::try_from`. 
+  - **`block_size` es `u32`**, `args.block_size as usize`/`as u64` es seguro. **`as u32`** del índice (`(pos>>pos_shift) as u32`, `blocksize as u32`, `hdl_padding as usize`) no es `u64 as usize`. 
+  - No hay test de 32-bit; se verifica `usize::try_from`. Changelog `README.md` 1.0.1.
 
 - [ ] **Detección de tipo solo por magic** — `src/main.rs:97-114`
   - Un ISO que empiece por "ZISO" se trata como ZSO.
