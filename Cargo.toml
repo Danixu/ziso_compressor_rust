@@ -5,6 +5,11 @@ edition = "2024"
 authors = ["Daniel Carrasco"]
 description = "Multithread ZSO converter written in Rust"
 license = "Apache-2.0"
+rust-version = "1.94.0"
+repository = "https://github.com/Danixu/ziso_compressor"
+readme = "README.md"
+keywords = ["ziso", "zso", "lz4", "compression", "cuebin"]
+categories = ["command-line-utilities", "compression"]
 
 [dependencies]
 libc = "0.2"
@@ -21,3 +26,8 @@ criterion = "0.8.2"
 [[bench]]
 name = "compress_bench"
 harness = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

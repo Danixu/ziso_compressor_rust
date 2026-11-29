@@ -19,12 +19,14 @@ pub const INDEX_POSITION_MASK: u32 = 0x7FFF_FFFF;
 pub const INDEX_UNCOMPRESSED_FLAG: u32 = 0x8000_0000;
 
 /// Chunk sent from the reader to workers (P3 "Separate message types").
+#[derive(Debug)]
 pub struct InputChunk {
     pub id: usize,
     pub data: Vec<u8>,
 }
 
 /// Block sent from workers to the writer.
+#[derive(Debug)]
 pub struct OutputChunk {
     pub id: usize,
     /// Index of the first block contained in this message. The decompressor uses

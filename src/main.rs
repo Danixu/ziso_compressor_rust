@@ -164,10 +164,10 @@ fn install_ctrlc_temp_cleanup() {
         unsafe extern "C" fn handle_sigint(_sig: i32) {
             // `try_lock`, not `lock`: don't deadlock if SIGINT arrives while
             // `set_temp_cleanup` holds the mutex.
-            if let Ok(guard) = TEMP_TO_CLEANUP.try_lock() {
-                if let Some(temp) = guard.as_ref() {
-                    let _ = std::fs::remove_file(temp);
-                }
+            if let Ok(guard) = TEMP_TO_CLEANUP.try_lock()
+                && let Some(temp) = guard.as_ref()
+            {
+                let _ = std::fs::remove_file(temp);
             }
             // 130 = 128 + SIGINT(2)
             unsafe { libc::_exit(130) };
@@ -184,8 +184,7 @@ fn open_input_file(filename: &PathBuf) -> anyhow::Result<File> {
         return Err(anyhow::anyhow!(
             "The input file {:?} doesn't exist or is not valid",
             filename
-        )
-        .into());
+        ));
     }
 
     debug!("Opening the input file as File");
@@ -231,8 +230,7 @@ fn validate_output_file(filename: &PathBuf, force: bool) -> anyhow::Result<()> {
         return Err(anyhow::anyhow!(
             "The output file {:?} exists and no force flag was provided",
             filename
-        )
-        .into());
+        ));
     }
 
     Ok(())
@@ -245,8 +243,7 @@ fn ensure_distinct_files(input: &Path, output: &Path) -> anyhow::Result<()> {
         return Err(anyhow::anyhow!(
             "Input and output refer to the same file ({:?}); refusing to overwrite the input.",
             input
-        )
-        .into());
+        ));
     }
 
     Ok(())

@@ -1,7 +1,7 @@
 use super::config::DecompressConfig;
 use super::progress::ProgressGuard;
 use super::types::{
-    INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, InputChunk, OutputChunk, QUEUE_TRANSFER_SIZE,
+    INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, OutputChunk, QUEUE_TRANSFER_SIZE,
 };
 use super::utils::{padding_calculator, u8_from_disk_to_u32};
 use log::{debug, error, info, trace};
@@ -212,7 +212,7 @@ pub fn decompressor(
     } else {
         let index_calculated_size =
             ((index_table[index_table.len() - 1] & INDEX_POSITION_MASK) as u64) << pos_shift;
-        let rounded_size = ((index_calculated_size + 2047) / 2048) * 2048;
+        let rounded_size = index_calculated_size.div_ceil(2048) * 2048;
 
         if real_file_size != index_calculated_size && real_file_size != rounded_size {
             return Err(anyhow::anyhow!(
@@ -514,11 +514,11 @@ pub fn decompressor(
                 // Send to the input channel with better error handling
                 debug!("Sending the block ID {} to the workers", id);
                 match tx_in.send(OutputChunk {
-                    id: id,
+                    id,
                     start_block: current_block,
                     compressed: cb_compressed,
                     blocksize: cb_blocksize,
-                    data: data,
+                    data,
                 }) {
                     Ok(_) => {
                         id += 1;

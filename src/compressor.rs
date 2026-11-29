@@ -198,9 +198,7 @@ pub fn compressor(
                             debug!("Received a message. Processing...");
 
                             // Determine the number of received blocks
-                            let blocks_number: usize = (message.data.len()
-                                + (config.block_size as usize - 1))
-                                / config.block_size as usize;
+                            let blocks_number: usize = message.data.len().div_ceil(config.block_size as usize);
 
                             // Processing the data block by block
                             debug!("Processing {} blocks", blocks_number);

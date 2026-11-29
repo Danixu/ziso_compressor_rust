@@ -17,7 +17,6 @@ pub struct CompressConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct DecompressConfig {
     pub threads: usize,
-    pub block_size: u32,
     pub queue_size: usize,
 }
 
@@ -38,7 +37,6 @@ impl DecompressConfig {
     pub fn from_args(args: &Args) -> Self {
         Self {
             threads: args.threads,
-            block_size: args.block_size,
             queue_size: args.queue_size,
         }
     }

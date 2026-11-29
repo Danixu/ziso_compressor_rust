@@ -119,18 +119,18 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 - [x] **Unify comment/log language**
   - **`ToDo.md` translated to English.** Comments/logs still mixed; typos (`succesfully`, `Writting`, `writter`, `alignement`, `curren`, `readed`, `doesn't matches`, `no compressed`) to fix. `README` in English. 
 - [x] **Fix `README.md` `******`** — removed stray `******` after `ziso [OPTIONS] <INPUT> [OUTPUT]` and `### Arguments`. 
-- [ ] **`#[derive(Debug)] MessageBlock` + `#![deny(unsafe_code)]`** — `Debug` not; `unsafe` `libc`, `unsafe extern`, `lzzzz`, so `deny(unsafe_code)` not. 
+- [x] **`#[derive(Debug)]`** on `InputChunk`/`OutputChunk`. **`#![deny(unsafe_code)]` not** — `unsafe` `libc`, `unsafe extern`, `lzzzz`.
 
 ---
 
 ## P3 — Tests, CI and packaging
 
 - [x] **Add tests** — `cargo test`, `tests/`, `src/progress.rs`, `src/utils.rs`, `src/types.rs`, `src/decompressor.rs`, `criterion`, `#[ignore]`, fuzzing. 
-- [ ] **Add `ci.yml`** — `fmt --check`, `clippy -D warnings`, `test`, build, cache. `cargo test` doesn't need `cargo-fuzz`. 
-- [ ] **Resolve clippy warnings** — `redundant_field_names`, `unnecessary_cast`, `manual_div_ceil`, `cargo clippy --fix`. 
-- [ ] **Complete `Cargo.toml`** — `rust-version`, `repository`, `readme`, `keywords`, `categories`, `[profile.release]`, `rust-toolchain.toml`. 
-- [ ] **Review `.github/workflows/release.yml`** — runners, `softprops/action-gh-release`, SHA, checksums, macOS signing. 
-- [ ] **New UX options** — `--quiet`, `--verify`, `--check`. (Ctrl+C `.tmp` cleanup done; `ctrlc` crate not needed.) 
+- [x] **Add `ci.yml`** — `.github/workflows/ci.yml`: `fmt --check`, `clippy --all-targets -D warnings`, `test`, `build`, cache. `cargo test` doesn't need `cargo-fuzz`.
+- [x] **Resolve clippy warnings** — `cargo clippy --fix`, `cargo clippy --all-targets -- -D warnings` green.
+- [x] **Complete `Cargo.toml`** — `rust-version`, `repository`, `readme`, `keywords`, `categories`, `[profile.release]` (`lto`,`codegen-units`,`strip`), `rust-toolchain.toml`.
+- [x] **Review `.github/workflows/release.yml`** — `softprops/action-gh-release@v2`. `macos-26`/`macos-26-intel` not verifiable offline; SHA pinning, checksums, macOS signing not added; release tests run via `ci.yml`.
+- [~] **New UX options** — `--quiet`/`-q` added. `--verify`, `--check` not. (Ctrl+C `.tmp` cleanup done; `ctrlc` crate not needed.) 
 
 ---
 
