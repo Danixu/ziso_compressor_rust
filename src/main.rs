@@ -136,6 +136,16 @@ fn open_input_file(filename: &PathBuf) -> Result<File, Box<dyn std::error::Error
 fn is_compressed_file(file: &mut File) -> Result<bool, Box<dyn std::error::Error>> {
     debug!("Checking if the input file is an already compressed ZSO");
 
+    // Reject empty (0-byte) input with a clear error instead of a cryptic
+    // `read_exact` EOF; never produce a 0-byte ZSO.
+    let input_len = file
+        .metadata()
+        .map_err(|e| format!("Cannot read input file metadata: {}", e))?
+        .len();
+    if input_len == 0 {
+        return Err("The input file is empty (0 bytes); nothing to compress or decompress.".into());
+    }
+
     let mut input_header: [u8; 4] = [0; 4];
     file.read_exact(&mut input_header)
         .map_err(|e| format!("Cannot read the input file header: {}", e))?;

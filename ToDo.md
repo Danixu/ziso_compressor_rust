@@ -113,9 +113,11 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - **Hecho** (restringido por el usuario a **no mover datos entre unidades**): escribir a `<output>.tmp`, **al lado de `output`, mismo directorio / misma unidad, NO `/tmp`**, `sync_all()`, `rename` atómico; **la salida real no se trunca**; `.tmp` se borra en `Err`; `ensure_distinct_files(input, temp)`; `open_output_file(temp)`. `sync_and_rename` = `File::open` + `sync_all` + `rename`. 
   - La creación/limpieza de `.tmp` **en Ctrl+C** no se cablea (no hay manejador de señales; el temp es hermano del output, no en /tmp). Solapa con el paso 5 (entrada==salida) y P0#8. **Test**: `tests/atomic_output.rs`. Changelog `README.md` 1.0.1.
 
-- [ ] **Archivo vacío** — `src/main.rs:101`
+- [x] **Archivo vacío** — `src/main.rs` + `src/compressor.rs`
   - `is_compressed_file` hace `read_exact` de 4 bytes y falla con un mensaje poco claro.
-  - Decidir: aceptar ISO de 0 bytes (generar ZSO vacío) o dar error específico. Si se acepta, el reporter divide por cero.
+  - **Decisión (usuario): dar un error específico, sin generar ZSO de 0 bytes.** `is_compressed_file` comprueba `file.metadata().len() == 0` antes de `read_exact` → `"The input file is empty (0 bytes); nothing to compress or decompress."`; `compressor` rechaza `input_metadata.len() == 0`. 
+  - Se llama antes del temp atómico → **no se crea salida**, no queda `.tmp`. `ProgressGuard` ya usa `total.max(1)`, así que no hay división por cero.
+  - **Test**: `tests/empty_input.rs`. Changelog `README.md` 1.0.1.
 
 - [ ] **`kill_switch` con ordenación incoherente**
   - `store(Release)` + `load(Relaxed)`; usar `SeqCst` o `Relaxed` en ambos.

@@ -27,6 +27,11 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     debug!("Getting input metadata");
 
+    // Reject empty input; never produce a 0-byte ZSO.
+    if input_metadata.len() == 0 {
+        return Err("The input file is empty (0 bytes); nothing to compress.".to_string());
+    }
+
     // Calculate the number of blocks in the file
     let total_blocks: usize =
         (input_metadata.len() as usize + (args.block_size - 1) as usize) / args.block_size as usize;
