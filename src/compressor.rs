@@ -110,7 +110,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     // Shared progress reporter (single implementation; see `progress.rs`).
     let progress_guard = ProgressGuard::spawn(total_blocks).map_err(|e| {
-        kill_switch.store(true, Ordering::Relaxed);
+        kill_switch.store(true, Ordering::SeqCst);
         format!("There was an error creating the reporter thread: {e}")
     })?;
     let progress = progress_guard.progress();
@@ -154,7 +154,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
                 loop {
                     // If the kill_switch was activated, break the loop
-                    if worker_kill_switch.load(Ordering::Relaxed) {
+                    if worker_kill_switch.load(Ordering::SeqCst) {
                         debug!("Kill switch activated. Returning...");
                         return;
                     }
@@ -233,7 +233,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
                                     Err(reason) => {
                                         error!("There was an error compressing the block: {:?}", reason);
-                                        worker_kill_switch.store(true, Ordering::Release);
+                                        worker_kill_switch.store(true, Ordering::SeqCst);
                                         return;
                                     }
                                 }
@@ -269,7 +269,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                                 error!(
                                     "There was an error sending the processed data to the writer"
                                 );
-                                worker_kill_switch.store(true, Ordering::Release);
+                                worker_kill_switch.store(true, Ordering::SeqCst);
                                 return;
                             }
                         }
@@ -283,7 +283,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                 }
             });
         let worker = worker.map_err(|e| {
-            kill_switch.store(true, Ordering::Release);
+            kill_switch.store(true, Ordering::SeqCst);
             format!("There was an error creating the workers threads: {e}")
         })?;
         workers.push(worker);
@@ -305,7 +305,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
         .spawn(move || {
             let Ok(file_metadata) = input_file.get_ref().metadata() else {
                 error!("There was an error getting the source file information");
-                reader_kill_switch.store(true, Ordering::Relaxed);
+                reader_kill_switch.store(true, Ordering::SeqCst);
                 return;
             };
             let file_size = file_metadata.len();
@@ -316,7 +316,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
             while read_bytes_left > 0 {
                 // If the kill_switch was activated, break the loop
-                if reader_kill_switch.load(Ordering::Relaxed) {
+                if reader_kill_switch.load(Ordering::SeqCst) {
                     debug!("Kill switch activated. Returning...");
                     return;
                 }
@@ -327,7 +327,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                 debug!("Reading the {} block with a size of {}", id, to_read);
                 if let Err(e) = input_file.read_exact(&mut data) {
                     error!("Error reading data from input file: {}", e);
-                    reader_kill_switch.store(true, Ordering::Release);
+                    reader_kill_switch.store(true, Ordering::SeqCst);
                     return;
                 }
 
@@ -341,7 +341,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                     data: data,
                 }) {
                     error!("Error sending data to workers: {}", e);
-                    reader_kill_switch.store(true, Ordering::Release);
+                    reader_kill_switch.store(true, Ordering::SeqCst);
                     return;
                 }
 
@@ -354,7 +354,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                             "There was an error reading the input file position{:?}",
                             value
                         );
-                        reader_kill_switch.store(true, Ordering::Release);
+                        reader_kill_switch.store(true, Ordering::SeqCst);
                         return;
                     }
                 }
@@ -376,14 +376,14 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             let mut index_pos = 0;
             let Ok(mut outfile_current_pos) = output_file.stream_position() else {
                 error!("There was an error getting the output position");
-                writer_kill_switch.store(true, Ordering::Relaxed);
+                writer_kill_switch.store(true, Ordering::SeqCst);
                 return;
             };
 
             // The loop works until all the workers tx_out are closed, pausing when there is no data.
             loop {
                 // If the kill_switch was activated, break the loop
-                if writer_kill_switch.load(Ordering::Relaxed) {
+                if writer_kill_switch.load(Ordering::SeqCst) {
                     debug!("Kill switch activated. Returning...");
                     break;
                 }
@@ -396,7 +396,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                             // If the order matches then write it to the file
                             if let Err(e) = output_file.write_all(&block.data) {
                                 error!("Error writing block {} to output file: {}", expected_id, e);
-                                writer_kill_switch.store(true, Ordering::Release);
+                                writer_kill_switch.store(true, Ordering::SeqCst);
                                 break;
                             }
                             expected_id += 1;
@@ -430,7 +430,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                                         "Error writing buffered block {} to output file: {}",
                                         expected_id, e
                                     );
-                                    writer_kill_switch.store(true, Ordering::Release);
+                                    writer_kill_switch.store(true, Ordering::SeqCst);
                                     return;
                                 }
                                 expected_id += 1;
@@ -481,7 +481,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             // Rewind to the index position
             if let Err(e) = output_file.seek(SeekFrom::Start(24)) {
                 error!("There was an error rewinding to the index position: {}", e);
-                writer_kill_switch.store(true, Ordering::Release);
+                writer_kill_switch.store(true, Ordering::SeqCst);
                 return;
             }
 
@@ -489,7 +489,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             let index_table_u8 = u32_to_disk_u8(&index_table);
             if let Err(e) = output_file.write_all(&index_table_u8) {
                 error!("Error writing index table: {}", e);
-                writer_kill_switch.store(true, Ordering::Release);
+                writer_kill_switch.store(true, Ordering::SeqCst);
                 return;
             }
 
@@ -499,7 +499,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             if args.hdl_fix {
                 if let Err(e) = output_file.seek(SeekFrom::Start(outfile_current_pos)) {
                     error!("Error seeking to the end of the data for HDL Fix: {}", e);
-                    writer_kill_switch.store(true, Ordering::Release);
+                    writer_kill_switch.store(true, Ordering::SeqCst);
                     return;
                 }
 
@@ -512,7 +512,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                     let padding = vec![0u8; hdl_padding as usize];
                     if let Err(e) = output_file.write_all(&padding) {
                         error!("Error writing HDL Fix padding: {}", e);
-                        writer_kill_switch.store(true, Ordering::Release);
+                        writer_kill_switch.store(true, Ordering::SeqCst);
                         return;
                     }
                 }
@@ -520,24 +520,24 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
             if let Err(e) = output_file.flush() {
                 error!("Error flushing output file: {}", e);
-                writer_kill_switch.store(true, Ordering::Release);
+                writer_kill_switch.store(true, Ordering::SeqCst);
             }
         });
 
     let writer_thread = writer_thread.map_err(|e| {
-        kill_switch.store(true, Ordering::Release);
+        kill_switch.store(true, Ordering::SeqCst);
         format!("Error creating writer thread: {e}")
     })?;
 
     // Wait for every thread and then finalize the program
     let reader_thread = reader_thread.map_err(|e| {
-        kill_switch.store(true, Ordering::Release);
+        kill_switch.store(true, Ordering::SeqCst);
         format!("Error creating reader thread: {e}")
     })?;
     match reader_thread.join() {
         Ok(_) => debug!("Waiting for the reader thread."),
         Err(e) => {
-            kill_switch.store(true, Ordering::Release);
+            kill_switch.store(true, Ordering::SeqCst);
             return Err(format!("Error waiting for reader thread: {:?}", e));
         }
     }
@@ -545,7 +545,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
         match w.join() {
             Ok(_) => debug!("Waiting for the worker thread."),
             Err(e) => {
-                kill_switch.store(true, Ordering::Release);
+                kill_switch.store(true, Ordering::SeqCst);
                 return Err(format!("Error waiting for worker thread: {:?}", e));
             }
         }
@@ -553,17 +553,17 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
     match writer_thread.join() {
         Ok(_) => debug!("Waiting for the writer thread."),
         Err(e) => {
-            kill_switch.store(true, Ordering::Release);
+            kill_switch.store(true, Ordering::SeqCst);
             return Err(format!("Error waiting for writer thread: {:?}", e));
         }
     }
 
     // Ensure the reporter thread is stopped
-    let success = !kill_switch.load(Ordering::Relaxed);
+    let success = !kill_switch.load(Ordering::SeqCst);
     progress_guard.stop(success);
 
     // Check if any thread failed during processing
-    if kill_switch.load(Ordering::Relaxed) {
+    if kill_switch.load(Ordering::SeqCst) {
         return Err("Compression failed due to an error in one of the worker threads".to_string());
     }
 

@@ -221,7 +221,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     // Shared progress reporter (single implementation; see `progress.rs`).
     let total_blocks = index_table.len() - 1;
     let progress_guard = ProgressGuard::spawn(total_blocks).map_err(|e| {
-        kill_switch.store(true, Ordering::Relaxed);
+        kill_switch.store(true, Ordering::SeqCst);
         format!("There was an error creating the reporter thread: {e}")
     })?;
     let progress = progress_guard.progress();
@@ -269,7 +269,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
                 loop {
                     // If the kill_switch was activated, break the loop
-                    if worker_kill_switch.load(Ordering::Relaxed) {
+                    if worker_kill_switch.load(Ordering::SeqCst) {
                         debug!("Kill switch activated. Returning...");
                         return;
                     }
@@ -309,7 +309,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                         let stored_size = message.blocksize[i] as usize;
                         let Some(data_end) = current_data_offset.checked_add(stored_size) else {
                             error!("Block {} has an invalid stored size", global_block);
-                            worker_kill_switch.store(true, Ordering::Release);
+                            worker_kill_switch.store(true, Ordering::SeqCst);
                             return;
                         };
                         if data_end > message.data.len() {
@@ -319,7 +319,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                                 data_end,
                                 message.data.len()
                             );
-                            worker_kill_switch.store(true, Ordering::Release);
+                            worker_kill_switch.store(true, Ordering::SeqCst);
                             return;
                         }
                         let comp_data: &[u8] = &message.data[current_data_offset..data_end];
@@ -334,7 +334,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                                 "Invalid block {}: the expected uncompressed size is zero",
                                 global_block
                             );
-                            worker_kill_switch.store(true, Ordering::Release);
+                            worker_kill_switch.store(true, Ordering::SeqCst);
                             return;
                         }
 
@@ -365,7 +365,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                                         "Could not decompress block {} (stored size {}, expected {})",
                                         global_block, stored_size, expected_size
                                     );
-                                    worker_kill_switch.store(true, Ordering::Release);
+                                    worker_kill_switch.store(true, Ordering::SeqCst);
                                     return;
                                 }
                             }
@@ -376,7 +376,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                                     "Stored block {} is too small: {} < {}",
                                     global_block, stored_size, expected_size
                                 );
-                                worker_kill_switch.store(true, Ordering::Release);
+                                worker_kill_switch.store(true, Ordering::SeqCst);
                                 return;
                             }
                             out_message
@@ -398,14 +398,14 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                         Ok(_) => {}
                         Err(_) => {
                             error!("Writer channel disconnected. Aborting decompression");
-                            worker_kill_switch.store(true, Ordering::Release);
+                            worker_kill_switch.store(true, Ordering::SeqCst);
                             return;
                         }
                     }
                 }
             });
         let worker = worker.map_err(|e| {
-            kill_switch.store(true, Ordering::Relaxed);
+            kill_switch.store(true, Ordering::SeqCst);
             format!("There was an error creating the workers threads: {e}")
         })?;
         workers.push(worker);
@@ -434,7 +434,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
 
             while current_block < index_entries as usize {
                 // If the kill_switch was activated, break the loop
-                if reader_kill_switch.load(Ordering::Relaxed) {
+                if reader_kill_switch.load(Ordering::SeqCst) {
                     debug!("Kill switch activated. Returning...");
                     return;
                 }
@@ -472,7 +472,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                 debug!("Reading the block ID {} with a size of {}", id, to_read);
                 if let Err(e) = input_file.read_exact(&mut data) {
                     error!("Error reading data from input file: {}", e);
-                    reader_kill_switch.store(true, Ordering::Relaxed);
+                    reader_kill_switch.store(true, Ordering::SeqCst);
                     return;
                 }
 
@@ -507,7 +507,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                     }
                     Err(_) => {
                         error!("Workers channel disconnected. Workers may have panicked.");
-                        reader_kill_switch.store(true, Ordering::Relaxed);
+                        reader_kill_switch.store(true, Ordering::SeqCst);
                         return;
                     }
                 }
@@ -528,7 +528,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             // The loop works until all the workers tx_out are closed, pausing when there is no data.
             loop {
                 // If the kill_switch was activated, break the loop
-                if writer_kill_switch.load(Ordering::Relaxed) {
+                if writer_kill_switch.load(Ordering::SeqCst) {
                     debug!("Kill switch activated. Returning...");
                     break;
                 }
@@ -545,7 +545,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                             // If the order matches then write it to the file
                             if let Err(e) = output_file.write_all(&block.data) {
                                 error!("Error writing block {} to output file: {}", expected_id, e);
-                                writer_kill_switch.store(true, Ordering::Release);
+                                writer_kill_switch.store(true, Ordering::SeqCst);
                                 break;
                             }
                             expected_id += 1;
@@ -564,7 +564,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
                                         "Error writing buffered block {} to output file: {}",
                                         expected_id, e
                                     );
-                                    writer_kill_switch.store(true, Ordering::Release);
+                                    writer_kill_switch.store(true, Ordering::SeqCst);
                                     return;
                                 }
                                 expected_id += 1;
@@ -593,12 +593,12 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
             // Flush the output file to ensure all data is written to disk
             if let Err(e) = output_file.flush() {
                 error!("Error flushing output file: {}", e);
-                writer_kill_switch.store(true, Ordering::Release);
+                writer_kill_switch.store(true, Ordering::SeqCst);
             }
         });
 
     let writer_thread = writer_thread.map_err(|e| {
-        kill_switch.store(true, Ordering::Relaxed);
+        kill_switch.store(true, Ordering::SeqCst);
         format!("Error creating writer thread: {e}")
     })?;
 
@@ -606,14 +606,14 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     // Wait for the reader thread to finish
     let reader_result = reader_thread
         .map_err(|e| {
-            kill_switch.store(true, Ordering::Relaxed);
+            kill_switch.store(true, Ordering::SeqCst);
             format!("Error creating reader thread: {e}")
         })?
         .join()
         .map_err(|_| "Reader thread panicked".to_string());
 
     if reader_result.is_err() {
-        kill_switch.store(true, Ordering::Release);
+        kill_switch.store(true, Ordering::SeqCst);
         return reader_result.map(|_| ());
     }
 
@@ -624,7 +624,7 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
         match w.join() {
             Ok(_) => debug!("Worker thread {} finished successfully", idx),
             Err(_) => {
-                kill_switch.store(true, Ordering::Release);
+                kill_switch.store(true, Ordering::SeqCst);
                 return Err(format!("Worker thread {} panicked", idx));
             }
         }
@@ -634,17 +634,17 @@ pub fn decompressor(args: Args, input_file: File, output_file: File) -> Result<(
     match writer_thread.join() {
         Ok(_) => debug!("Writer thread finished successfully"),
         Err(_) => {
-            kill_switch.store(true, Ordering::Release);
+            kill_switch.store(true, Ordering::SeqCst);
             return Err("Writer thread panicked".to_string());
         }
     }
 
     // Ensure the reporter thread is stopped
-    let success = !kill_switch.load(Ordering::Relaxed);
+    let success = !kill_switch.load(Ordering::SeqCst);
     progress_guard.stop(success);
 
     // Check if any thread failed during processing
-    if kill_switch.load(Ordering::Relaxed) {
+    if kill_switch.load(Ordering::SeqCst) {
         return Err(
             "Decompression failed due to an error in one of the worker threads".to_string(),
         );

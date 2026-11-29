@@ -119,8 +119,10 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - Se llama antes del temp atómico → **no se crea salida**, no queda `.tmp`. `ProgressGuard` ya usa `total.max(1)`, así que no hay división por cero.
   - **Test**: `tests/empty_input.rs`. Changelog `README.md` 1.0.1.
 
-- [ ] **`kill_switch` con ordenación incoherente**
-  - `store(Release)` + `load(Relaxed)`; usar `SeqCst` o `Relaxed` en ambos.
+- [x] **`kill_switch` con ordenación incoherente** — `src/*.rs`
+  - `store(Release)` + `load(Relaxed)`.
+  - **Hecho**: `Ordering::SeqCst` en **todos** los `store`/`load` (kill-switch family + `progress`); no queda `Relaxed`/`Release`/`Acquire`. `SeqCst` es lo más simple, no requiere razonar y es despreciable vs E/S; el `kill_switch` es *one-way* y `thread::join` ya sincroniza la comprobación final. La sugerencia `SeqCst` o `Relaxed` en ambos → `SeqCst`.
+  - Changelog `README.md` 1.0.1.
 
 - [ ] **`--nohc` con nivel 12** — `src/compressor.rs:176-177`, `src/main.rs:155`
   - La fórmula da aceleración 0; LZ4 la convierte internamente en 1, pero el valor mostrado es incorrecto.

@@ -28,19 +28,19 @@ struct Inner {
 impl Progress {
     /// Block processed. `processed_blocks` never exceeds `total_blocks`.
     pub fn inc_block(&self) {
-        self.inner.processed_blocks.fetch_add(1, Ordering::Relaxed);
+        self.inner.processed_blocks.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn add_original(&self, n: u64) {
-        self.inner.original_bytes.fetch_add(n, Ordering::Relaxed);
+        self.inner.original_bytes.fetch_add(n, Ordering::SeqCst);
     }
 
     pub fn add_compressed(&self, n: u64) {
-        self.inner.compressed_bytes.fetch_add(n, Ordering::Relaxed);
+        self.inner.compressed_bytes.fetch_add(n, Ordering::SeqCst);
     }
 
     pub fn set_failed(&self) {
-        self.inner.failed.store(true, Ordering::Release);
+        self.inner.failed.store(true, Ordering::SeqCst);
     }
 
     fn total(&self) -> usize {
@@ -48,19 +48,19 @@ impl Progress {
     }
 
     fn processed(&self) -> usize {
-        self.inner.processed_blocks.load(Ordering::Relaxed)
+        self.inner.processed_blocks.load(Ordering::SeqCst)
     }
 
     fn original_bytes(&self) -> u64 {
-        self.inner.original_bytes.load(Ordering::Relaxed)
+        self.inner.original_bytes.load(Ordering::SeqCst)
     }
 
     fn compressed_bytes(&self) -> u64 {
-        self.inner.compressed_bytes.load(Ordering::Relaxed)
+        self.inner.compressed_bytes.load(Ordering::SeqCst)
     }
 
     fn failed(&self) -> bool {
-        self.inner.failed.load(Ordering::Relaxed)
+        self.inner.failed.load(Ordering::SeqCst)
     }
 
     fn ratio(compressed: u64, original: u64) -> f64 {
@@ -96,7 +96,7 @@ impl Progress {
         let mut last_percentage = 0u8;
 
         loop {
-            if self.inner.stop.load(Ordering::Relaxed) {
+            if self.inner.stop.load(Ordering::SeqCst) {
                 break;
             }
 
@@ -163,7 +163,7 @@ impl ProgressGuard {
     }
 
     fn finish(&mut self) {
-        self.progress.inner.stop.store(true, Ordering::Release);
+        self.progress.inner.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
