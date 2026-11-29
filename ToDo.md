@@ -124,9 +124,10 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - **Hecho**: `Ordering::SeqCst` en **todos** los `store`/`load` (kill-switch family + `progress`); no queda `Relaxed`/`Release`/`Acquire`. `SeqCst` es lo más simple, no requiere razonar y es despreciable vs E/S; el `kill_switch` es *one-way* y `thread::join` ya sincroniza la comprobación final. La sugerencia `SeqCst` o `Relaxed` en ambos → `SeqCst`.
   - Changelog `README.md` 1.0.1.
 
-- [ ] **`--nohc` con nivel 12** — `src/compressor.rs:176-177`, `src/main.rs:155`
-  - La fórmula da aceleración 0; LZ4 la convierte internamente en 1, pero el valor mostrado es incorrecto.
-  - Arreglo: clamp a `>= 1` y ajustar la fórmula.
+- [x] **`--nohc` con nivel 12** — `src/types.rs` + `src/compressor.rs` + `src/main.rs`
+  - La fórmula `(LZ4_MAX_ACCELERATION - (level-1)*LZ4_MAX_ACCELERATION/11)` da aceleración `0` en nivel 12; LZ4 la convierte internamente en 1, pero el valor mostrado es incorrecto.
+  - **Hecho**: `lz4_acceleration(level)` (fuente única) = `(MAX - (level-1)*MAX/11).clamp(1, MAX)`, `MAX = LZ4_MAX_ACCELERATION = 64`, nunca `0`, nunca `>MAX`; nivel1→MAX, nivel12→1. Usada por `compressor` y `print_operation_info`. `as i32` sobre fórmula no-negativa.
+  - **Test**: `types::tests::lz4_acceleration_is_clamped_and_monotonic` (nivel1→64, nivel12→1, `1..=12` acotado, `clamp` fuera de rango). Verificado `--nohc -l 12` → `LZ4 acceleration: 1`. Changelog `README.md` 1.0.1.
 
 - [ ] **Casts `u64 as usize`** — `src/compressor.rs:28-29,78`
   - Pueden truncar en 32 bits; usar `u64`/`try_into`.

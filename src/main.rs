@@ -14,7 +14,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
-use types::LZ4_MAX_ACCELERATION;
+use types::lz4_acceleration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize the logger
@@ -265,10 +265,7 @@ fn print_operation_info(
         info!("Compression level: {}", args.level);
         if args.disable_hc {
             info!("LZ4 HC compression: Disabled");
-            info!(
-                "LZ4 acceleration: {}",
-                (LZ4_MAX_ACCELERATION - (args.level - 1) * LZ4_MAX_ACCELERATION / 11) as i32
-            );
+            info!("LZ4 acceleration: {}", lz4_acceleration(args.level));
         } else {
             info!("LZ4 HC compression: Enabled");
             info!("LZ4 compression: {}", args.level);

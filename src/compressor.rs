@@ -1,7 +1,7 @@
 use super::args::Args;
 use super::progress::ProgressGuard;
 use super::types::{
-    INDEX_UNCOMPRESSED_FLAG, LZ4_MAX_ACCELERATION, MessageBlock, QUEUE_SIZE, QUEUE_TRANSFER_SIZE,
+    INDEX_UNCOMPRESSED_FLAG, MessageBlock, QUEUE_SIZE, QUEUE_TRANSFER_SIZE, lz4_acceleration,
 };
 use super::utils::{padding_calculator, u32_to_disk_u8};
 use log::{debug, error, info, trace};
@@ -129,10 +129,8 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
     // Arc (Atomic Reference Counting) allows to share it between threads securely.
     let shared_rx_in = Arc::new(Mutex::new(rx_in));
 
-    // Map compression level (1-12) to LZ4 acceleration (2000-1)
-    // Level 1 = max acceleration (minimum compression), Level 12 = min acceleration (max compression)
-    let lz4_acceleration =
-        (LZ4_MAX_ACCELERATION - (args.level - 1) * LZ4_MAX_ACCELERATION / 11) as i32;
+    // Map compression level (1-12) to LZ4 acceleration 1..=LZ4_MAX_ACCELERATION
+    let lz4_acceleration = lz4_acceleration(args.level);
     debug!("LZ4 acceleration set to {}", lz4_acceleration);
 
     // Initialize the workers (compression threads)
