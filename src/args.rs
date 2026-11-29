@@ -1,3 +1,4 @@
+use crate::types::QUEUE_SIZE;
 use clap::Parser;
 use std::path::PathBuf;
 use std::thread;
@@ -38,6 +39,11 @@ pub struct Args {
     #[arg(long, default_value_t = false)]
     pub hdl_fix: bool,
 
+    /// Number of in-flight messages per queue (default `QUEUE_SIZE`). Memory scales
+    /// ~ `queue_size * QUEUE_TRANSFER_SIZE`. Must be >= 1.
+    #[arg(long, default_value_t = QUEUE_SIZE, value_parser = parse_queue_size)]
+    pub queue_size: usize,
+
     /// Force compression, even if the input starts with the `ZISO` magic.
     /// Overrides automatic magic detection. Conflicts with `--decompress`.
     #[arg(long, default_value_t = false, conflicts_with = "decompress")]
@@ -64,6 +70,17 @@ fn parse_block_size(value: &str) -> Result<u32, String> {
     }
 
     Ok(size)
+}
+
+/// Clap value parser: `--queue-size` must be `>= 1`.
+fn parse_queue_size(value: &str) -> Result<usize, String> {
+    let n: usize = value
+        .parse()
+        .map_err(|_| format!("'{value}' is not a valid queue size"))?;
+    if n == 0 {
+        return Err("queue size must be at least 1".to_string());
+    }
+    Ok(n)
 }
 
 // Simple function to return the number of available cores in the system

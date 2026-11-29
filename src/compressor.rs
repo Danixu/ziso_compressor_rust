@@ -1,8 +1,6 @@
 use super::args::Args;
 use super::progress::ProgressGuard;
-use super::types::{
-    INDEX_UNCOMPRESSED_FLAG, MessageBlock, QUEUE_SIZE, QUEUE_TRANSFER_SIZE, lz4_acceleration,
-};
+use super::types::{INDEX_UNCOMPRESSED_FLAG, MessageBlock, QUEUE_TRANSFER_SIZE, lz4_acceleration};
 use super::utils::{padding_calculator, u32_to_disk_u8};
 use log::{debug, error, info, trace};
 use lzzzz::{lz4, lz4_hc};
@@ -136,8 +134,8 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
 
     // Using sync_channel to limit the number of items
     // Threads will wait until there's space on the queue.
-    let (tx_in, rx_in) = mpsc::sync_channel::<MessageBlock>(QUEUE_SIZE);
-    let (tx_out, rx_out) = mpsc::sync_channel::<MessageBlock>(QUEUE_SIZE);
+    let (tx_in, rx_in) = mpsc::sync_channel::<MessageBlock>(args.queue_size);
+    let (tx_out, rx_out) = mpsc::sync_channel::<MessageBlock>(args.queue_size);
 
     // Protect the rx_in with a mutex to allow multiple workers to read from it.
     // Arc (Atomic Reference Counting) allows to share it between threads securely.
@@ -385,7 +383,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
             // Temporal buffer for the block ordering
             // IDs are sequential; a bounded ring buffer is simpler than `HashMap`.
             let mut out_of_order_buffer: Vec<Option<MessageBlock>> =
-                std::iter::repeat_with(|| None).take(QUEUE_SIZE).collect();
+                std::iter::repeat_with(|| None).take(args.queue_size).collect();
 
             // Variable to know the current header position
             let mut index_pos = 0;
@@ -436,7 +434,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                             }
 
                             // Check if the next blocks are in the ordering buffer
-                            while let Some(buffered_data) = out_of_order_buffer[expected_id % QUEUE_SIZE].take()
+                            while let Some(buffered_data) = out_of_order_buffer[expected_id % args.queue_size].take()
                             {
                                 debug!("Writing the block {} from the buffer with size {}", expected_id, buffered_data.data.len());
                                 // If the next block was waiting in the buffer, then write it into the file
@@ -476,7 +474,7 @@ pub fn compressor(args: Args, input_file: File, output_file: File) -> Result<(),
                             );
                             // If the block doesn't matches the expected block then store it in the ordering buffer.
                             let block_id = block.id;
-                            out_of_order_buffer[block_id % QUEUE_SIZE] = Some(block);
+                            out_of_order_buffer[block_id % args.queue_size] = Some(block);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {

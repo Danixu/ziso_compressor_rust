@@ -155,8 +155,10 @@ Leyenda: `[P0]` crítico / corrupción de datos, `[P1]` robustez, `[P2]` rendimi
   - Solo un worker espera a la vez y hay polling de 100/500 ms.
   - Arreglo: `crossbeam-channel` (MPMC) o `std::thread::scope`.
 
-- [ ] **Reducir/hacer configurable la memoria de las colas**
+- [x] **Reducir/hacer configurable la memoria de las colas** — `src/args.rs` + `src/compressor.rs` + `src/decompressor.rs`
   - Dos `sync_channel` de 32 × 2 MB ≈ 128 MB, más buffers por hilo.
+  - **Hecho**: `--queue-size` (`default_value_t = QUEUE_SIZE` = 32, `parse_queue_size`, `>=1`, clap `value_parser`); `mpsc::sync_channel(args.queue_size)` ×2; ring `QUEUE_SIZE`.→`args.queue_size`. `QUEUE_TRANSFER_SIZE` sigue 2 MiB (alineado `BufReader`/`BufWriter`). 
+  - **Hacer configurable ≠ reducir**: por defecto 32; se baja con `--queue-size N`. No se mide RAM aquí. Changelog `README.md` 1.0.1.
 
 - [x] **Reutilizar buffers / reservar capacidad**
   - `out_message.data` sin `with_capacity` y `Vec` nuevos por mensaje.
