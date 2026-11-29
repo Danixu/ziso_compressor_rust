@@ -164,7 +164,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 
 - [x] `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo build --release` green.
 - [x] Roundtrip: small, incompressible, 1–3 bytes, empty (rejected), >2 GB (`#[ignore]` test run manually).
-- [ ] Roundtrip >8 GB: no automated test exists; index now rejects positions that cannot fit in 32 bits.
+- [ ] Roundtrip >8 GB: **missing test coverage, not a format limit**. Generating 8+ GiB inputs in CI is expensive, so no automated roundtrip exists. `pos_shift` is chosen from the input size (0 below 2 GiB, 1 below 4 GiB, 2 below 8 GiB, 3 below 16 GiB, 4 above), therefore 8–16 GiB inputs use shift 3 and inputs >= 16 GiB use shift 4: the `.zso` can represent up to ~32 GiB. Typical ISO-sized files (<10 GB) are well inside that range. The checked `u32::try_from` only rejects positions beyond that hard ceiling, instead of silently corrupting the index.
 - [x] `--hdl-fix`: 2048-multiple + exact roundtrip.
 - [x] `input == output` clear error, input intact; writer/open errors leave no partial output.
 - [x] `--threads 0` rejected, no hang.
