@@ -15,11 +15,9 @@ fn unique_dir(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("ziso-{}-{}-{}", name, std::process::id(), nanos))
 }
 
-/// P0 #8: an output failure must not be silently ignored or reported as
-/// success. The atomic flow writes to `<output>.tmp`, so making that path a
-/// directory forces `File::create` to fail with `EISDIR` without touching any
-/// device node (unlike the old `/dev/full` test, which could rename over
-/// `/dev/full` when run as root).
+/// An output failure must not be silently ignored or reported as success.
+/// Making the real output a directory makes the final rename fail, which also
+/// exercises temp cleanup on the publish path (no device node is touched).
 #[test]
 fn output_failure_is_reported_not_silently_ignored() {
     let dir = unique_dir("writer-error");
@@ -29,10 +27,7 @@ fn output_failure_is_reported_not_silently_ignored() {
     fs::write(&input, vec![0u8; 1024 * 1024]).unwrap();
 
     let output = dir.join("blocked.zso");
-    let mut temp_name = output.as_os_str().to_os_string();
-    temp_name.push(".tmp");
-    let temp = PathBuf::from(temp_name);
-    fs::create_dir(&temp).unwrap();
+    fs::create_dir(&output).unwrap();
 
     let result = Command::new(ziso())
         .args([
@@ -50,10 +45,15 @@ fn output_failure_is_reported_not_silently_ignored() {
         "expected failure when output cannot be opened"
     );
     assert!(
-        !output.exists(),
-        "real output must not be created on failure"
+        output.is_dir(),
+        "the blocking output must be left untouched"
     );
-    assert!(temp.is_dir(), "the blocking path must be left untouched");
+    let leftovers: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("blocked.zso.tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
 
     let combined = format!(
         "{}{}",

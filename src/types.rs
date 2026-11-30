@@ -3,6 +3,14 @@ pub const QUEUE_SIZE: usize = 32;
 pub const QUEUE_TRANSFER_SIZE: usize = 2 * 1024 * 1024;
 pub const LZ4_MAX_ACCELERATION: i32 = 64;
 
+/// Valid ZSO v1 block sizes, enforced both by the CLI and by the ZSO reader.
+pub const MIN_BLOCK_SIZE: u32 = 2048;
+pub const MAX_BLOCK_SIZE: u32 = 131072;
+
+pub fn is_valid_block_size(size: u32) -> bool {
+    (MIN_BLOCK_SIZE..=MAX_BLOCK_SIZE).contains(&size) && size.is_multiple_of(MIN_BLOCK_SIZE)
+}
+
 /// Maps LZ4 compression level (1-12) to LZ4 *acceleration* `1..=LZ4_MAX_ACCELERATION`.
 ///
 /// Level 1 -> max acceleration, level 12 -> min acceleration. **Never 0**: LZ4

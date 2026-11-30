@@ -74,11 +74,8 @@ fn parse_block_size(value: &str) -> Result<u32, String> {
         .parse()
         .map_err(|_| format!("'{value}' is not a valid block size"))?;
 
-    if !(2048..=131072).contains(&size) {
-        return Err("block size must be between 2048 and 131072".to_string());
-    }
-    if !size.is_multiple_of(2048) {
-        return Err("block size must be a multiple of 2048".to_string());
+    if !super::types::is_valid_block_size(size) {
+        return Err("block size must be 2048..=131072 and a multiple of 2048".to_string());
     }
 
     Ok(size)

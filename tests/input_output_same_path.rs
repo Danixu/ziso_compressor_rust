@@ -52,8 +52,13 @@ fn check_same_path(force: bool) {
     let output = run(&args);
     assert_rejected_and_intact(&output, &input, &original);
 
-    // No stray output file was left behind.
-    assert!(!dir.join("in.iso.tmp").exists());
+    // No stray output temp was left behind.
+    let leftovers: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("in.iso.tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
 
     fs::remove_dir_all(&dir).unwrap();
 }

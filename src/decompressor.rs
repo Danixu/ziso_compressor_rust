@@ -2,6 +2,7 @@ use super::config::DecompressConfig;
 use super::progress::ProgressGuard;
 use super::types::{
     INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, OutputChunk, QUEUE_TRANSFER_SIZE,
+    is_valid_block_size,
 };
 use super::utils::{padding_calculator, u8_from_disk_to_u32};
 use log::{debug, error, info, trace};
@@ -15,8 +16,12 @@ use std::thread::{self};
 use std::time::Duration;
 
 /// Decompresses a stored block that may be padded with zeroes up to the
-/// alignment. `LZ4_decompress_safe_partial` needs the exact compressed size, so
-/// try the possible sizes from the longest to the shortest.
+/// alignment. LZ4 needs the exact compressed size, so try the possible sizes
+/// from the longest to the shortest.
+///
+/// The destination is limited to `expected_size` with `LZ4_decompress_safe`
+/// (not `..._partial`): a stream that would expand further gets an error
+/// instead of being silently truncated, and the retries discard the padding.
 fn decompress_padded_block(
     comp_data: &[u8],
     stored_size: usize,
@@ -25,9 +30,10 @@ fn decompress_padded_block(
     buffer: &mut [u8],
 ) -> Option<usize> {
     let max_padding = max_padding.min(stored_size);
+    let dst = buffer.get_mut(..expected_size)?;
     for padding in 0..=max_padding {
         let compressed_end = stored_size - padding;
-        match lz4::decompress_partial(&comp_data[..compressed_end], buffer, expected_size) {
+        match lz4::decompress(&comp_data[..compressed_end], &mut dst[..]) {
             Ok(size) if size == expected_size => return Some(size),
             _ => {}
         }
@@ -111,11 +117,16 @@ pub fn decompressor(
     debug!("Block size: {}", block_size);
     debug!("Position shift: {}", pos_shift);
 
-    // `block_size == 0` would cause a division by zero; `pos_shift > 4` is not
-    // valid for ZSO v1 and would make shifts/alignment invalid.
-    if block_size == 0 {
-        return Err(anyhow::anyhow!("Invalid ZSO block size: 0"));
+    // `block_size` is used to size a decompression buffer per worker and to
+    // bound every stored block. An untrusted u32 must be range-checked before
+    // any allocation (a 4 GiB value aborted the process on a 33-byte file).
+    if !is_valid_block_size(block_size) {
+        return Err(anyhow::anyhow!(
+            "Invalid ZSO block size: {} (expected 2048..=131072, multiple of 2048)",
+            block_size
+        ));
     }
+    // `pos_shift > 4` is not valid for ZSO v1 and would make alignment invalid.
     if pos_shift > 4 {
         return Err(anyhow::anyhow!("Invalid ZSO position shift: {}", pos_shift));
     }
@@ -512,7 +523,17 @@ pub fn decompressor(
                     let end_offset_raw: u64 =
                         ((index_table[current_block + i + 1] & INDEX_POSITION_MASK) as u64)
                             << pos_shift;
-                    cb_blocksize[i] = (end_offset_raw - start_offset_raw) as u32;
+                    cb_blocksize[i] = match u32::try_from(end_offset_raw - start_offset_raw) {
+                        Ok(size) => size,
+                        Err(_) => {
+                            error!(
+                                "Stored block {} is too large for the ZSO index",
+                                current_block + i
+                            );
+                            reader_kill_switch.store(true, Ordering::SeqCst);
+                            return;
+                        }
+                    };
                 }
 
                 // Send to the input channel with better error handling
@@ -675,8 +696,6 @@ pub fn decompressor(
         ));
     }
 
-    info!("File decompressed successfully!");
-
     Ok(())
 }
 
@@ -743,6 +762,32 @@ mod tests {
         assert_eq!(
             expected_block_size(original_size, block_size, last_block + 1),
             0
+        );
+    }
+
+    #[test]
+    fn padded_block_decodes_exact_size() {
+        let raw = vec![0x5a; 1024];
+        let mut compressed = vec![0u8; lz4::max_compressed_size(raw.len())];
+        let n = lz4::compress(&raw, &mut compressed, 1).unwrap();
+        let mut buffer = vec![0u8; raw.len() + 1];
+        assert_eq!(
+            decompress_padded_block(&compressed[..n], n, raw.len(), 0, &mut buffer),
+            Some(raw.len())
+        );
+        assert_eq!(&buffer[..raw.len()], &raw[..]);
+    }
+
+    #[test]
+    fn overlong_lz4_stream_is_rejected() {
+        // The stream expands to 2048 bytes while the header would claim 1024.
+        let raw = vec![0u8; 2048];
+        let mut compressed = vec![0u8; lz4::max_compressed_size(raw.len())];
+        let n = lz4::compress(&raw, &mut compressed, 1).unwrap();
+        let mut buffer = vec![0u8; 1025];
+        assert_eq!(
+            decompress_padded_block(&compressed[..n], n, 1024, 0, &mut buffer),
+            None
         );
     }
 }

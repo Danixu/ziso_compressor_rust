@@ -1,7 +1,8 @@
 use super::config::CompressConfig;
 use super::progress::ProgressGuard;
 use super::types::{
-    INDEX_UNCOMPRESSED_FLAG, InputChunk, OutputChunk, QUEUE_TRANSFER_SIZE, lz4_acceleration,
+    INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, InputChunk, OutputChunk, QUEUE_TRANSFER_SIZE,
+    lz4_acceleration,
 };
 use super::utils::{padding_calculator, u32_to_disk_u8};
 use log::{debug, error, info, trace};
@@ -14,6 +15,61 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
+
+/// Builds a ZSO index entry. Bit 31 is the "stored uncompressed" flag, so a
+/// shifted output position must never use it.
+fn index_entry(position: u64, pos_shift: u8, uncompressed: bool) -> Option<u32> {
+    let shifted = position >> pos_shift;
+    let entry = u32::try_from(shifted).ok()?;
+    if entry > INDEX_POSITION_MASK {
+        return None;
+    }
+    Some(
+        entry
+            | if uncompressed {
+                INDEX_UNCOMPRESSED_FLAG
+            } else {
+                0
+            },
+    )
+}
+
+/// Smallest `pos_shift` able to represent every *output* offset in the index.
+/// The header, the index table and per-block alignment make the `.zso` larger
+/// than the input; deriving the shift from the input alone can set bit 31 on
+/// the last entries of a ~2 GiB incompressible file.
+fn choose_pos_shift(original_size: u64, block_size: u32) -> anyhow::Result<u8> {
+    let blocks = original_size.div_ceil(block_size as u64);
+    for shift in 0..=4u8 {
+        let alignment = 1u64 << shift;
+        let Some(index_bytes) = blocks.checked_add(1).and_then(|n| n.checked_mul(4)) else {
+            continue;
+        };
+        let Some(data_start) = index_bytes
+            .checked_add(24)
+            .and_then(|n| n.checked_add(alignment - 1))
+            .map(|n| n & !(alignment - 1))
+        else {
+            continue;
+        };
+        let Some(padding_bound) = blocks.checked_mul(alignment - 1) else {
+            continue;
+        };
+        let Some(max_end) = data_start
+            .checked_add(original_size)
+            .and_then(|n| n.checked_add(padding_bound))
+        else {
+            continue;
+        };
+        if (max_end >> shift) <= u64::from(INDEX_POSITION_MASK) {
+            return Ok(shift);
+        }
+    }
+    Err(anyhow::anyhow!(
+        "Input size {} bytes is too large for the ZSO index",
+        original_size
+    ))
+}
 
 pub fn compressor(
     config: CompressConfig,
@@ -61,16 +117,10 @@ pub fn compressor(
     trace!("Generating the index data");
     let mut index_table: Vec<u32> = vec![0; total_blocks + 1];
 
-    // The position shift required to store the block position for bigger files
-    let pos_shift: u8 = {
-        match input_metadata.len() {
-            0_u64..0x7FFFFFFF_u64 => 0, // PSP games, CD-ROM games and some small DVD games (below 2GB)
-            0x7FFFFFFF_u64..0xFFFFFFFF_u64 => 1, // Most of the rest of the DVD games (below 4GB)
-            0xFFFFFFFF_u64..0x1FFFFFFFF_u64 => 2, // Almost all the double layer DVD games (below 8GB)
-            0x1FFFFFFFF_u64..0x3FFFFFFFF_u64 => 3, // Rare double layer DVD games (between 8GB and 16GB)
-            0x3FFFFFFFF_u64..=u64::MAX => 4, // Above 16GB. There are no CD-ROM or DVD-ROM with this size.
-        }
-    };
+    // The position shift must account for the archive overhead, not just the
+    // input size: output offsets include the header, the index table and the
+    // alignment padding of every block.
+    let pos_shift = choose_pos_shift(input_metadata.len(), config.block_size)?;
     debug!("The index shifting will be {} for this iso", pos_shift);
 
     // Data block alignment variables
@@ -426,7 +476,9 @@ pub fn compressor(
                             for i in 0..block.blocksize.len() {
                                 trace!("Generating the index entry {}", index_pos);
                                 // Set the position in the index
-                                let Ok(entry) = u32::try_from(outfile_current_pos >> pos_shift) else {
+                                let Some(entry) =
+                                    index_entry(outfile_current_pos, pos_shift, !block.compressed[i])
+                                else {
                                     error!("Output position {} is too large for the ZSO index", outfile_current_pos);
                                     writer_kill_switch.store(true, Ordering::SeqCst);
                                     return;
@@ -434,11 +486,6 @@ pub fn compressor(
                                 index_table[index_pos] = entry;
                                 // Update the current position with the new one
                                 outfile_current_pos += block.blocksize[i] as u64;
-
-                                // Set the "compressed" bit
-                                if !block.compressed[i] {
-                                    index_table[index_pos] |= INDEX_UNCOMPRESSED_FLAG;
-                                }
 
                                 trace!("Added a block of size {} to the output file. Current position is {}", block.blocksize[i], outfile_current_pos);
                                 trace!("Current index entry {}: {:08X}", index_pos, index_table[index_pos]);
@@ -465,7 +512,11 @@ pub fn compressor(
                                 for i in 0..buffered_data.blocksize.len() {
                                     trace!("Generating the index entry {}", index_pos);
                                     // Set the position in the index
-                                    let Ok(entry) = u32::try_from(outfile_current_pos >> pos_shift) else {
+                                    let Some(entry) = index_entry(
+                                        outfile_current_pos,
+                                        pos_shift,
+                                        !buffered_data.compressed[i],
+                                    ) else {
                                         error!("Output position {} is too large for the ZSO index", outfile_current_pos);
                                         writer_kill_switch.store(true, Ordering::SeqCst);
                                         return;
@@ -473,11 +524,6 @@ pub fn compressor(
                                     index_table[index_pos] = entry;
                                     // Update the current position with the new one
                                     outfile_current_pos += buffered_data.blocksize[i] as u64;
-
-                                    // Set the "compressed" bit
-                                    if !buffered_data.compressed[i] {
-                                        index_table[index_pos] |= INDEX_UNCOMPRESSED_FLAG;
-                                    }
 
                                     trace!("Added a block of size {} to the output file. Current position is {}", buffered_data.blocksize[i], outfile_current_pos);
                                     trace!("Current index entry {}: {:08X}", index_pos, index_table[index_pos]);
@@ -508,7 +554,7 @@ pub fn compressor(
             }
 
             // Set the last block position as EOF
-            let Ok(entry) = u32::try_from(outfile_current_pos >> pos_shift) else {
+            let Some(entry) = index_entry(outfile_current_pos, pos_shift, false) else {
                 error!("Output position {} is too large for the ZSO index", outfile_current_pos);
                 writer_kill_switch.store(true, Ordering::SeqCst);
                 return;
@@ -606,7 +652,38 @@ pub fn compressor(
         ));
     }
 
-    info!("File compressed successfully!");
-
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{choose_pos_shift, index_entry};
+    use crate::types::{INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG};
+
+    #[test]
+    fn pos_shift_covers_index_overhead() {
+        // Just under 2 GiB of incompressible data: the ~4 MB index table
+        // pushes the output past 2 GiB, so shift 0 would corrupt the index.
+        assert_eq!(choose_pos_shift(2_146_435_072, 2048).unwrap(), 1);
+        assert_eq!(choose_pos_shift(1024, 2048).unwrap(), 0);
+        assert_eq!(choose_pos_shift(3 * 1024 * 1024 * 1024, 2048).unwrap(), 1);
+        assert_eq!(choose_pos_shift(10 * 1024 * 1024 * 1024, 2048).unwrap(), 3);
+    }
+
+    #[test]
+    fn index_entry_never_uses_bit_31_as_position() {
+        assert_eq!(index_entry(32, 0, false), Some(32));
+        assert_eq!(index_entry(32, 0, true), Some(32 | INDEX_UNCOMPRESSED_FLAG));
+        assert_eq!(
+            index_entry(u64::from(INDEX_POSITION_MASK), 0, false),
+            Some(INDEX_POSITION_MASK)
+        );
+        assert_eq!(
+            index_entry(u64::from(INDEX_POSITION_MASK) + 1, 0, false),
+            None
+        );
+        assert_eq!(index_entry(2_150_625_308, 0, true), None);
+        let shifted = (2_150_625_308_u64 >> 1) as u32 | INDEX_UNCOMPRESSED_FLAG;
+        assert_eq!(index_entry(2_150_625_308, 1, true), Some(shifted));
+    }
 }

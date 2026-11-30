@@ -2,7 +2,7 @@ mod args;
 mod config;
 use config::{CompressConfig, DecompressConfig};
 
-// Set while a `<output>.tmp` exists; a Ctrl+C handler removes it with
+// Set while a unique sibling temp exists; a Ctrl+C handler removes it with
 // `unlink` (async-signal-safe). Old pointers are intentionally leaked: the
 // handler may still be using them when the path is replaced.
 static TEMP_TO_CLEANUP: std::sync::atomic::AtomicPtr<std::os::raw::c_char> =
@@ -22,9 +22,12 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 use types::lz4_acceleration;
 
 fn main() -> anyhow::Result<()> {
@@ -88,17 +91,20 @@ fn run(args: Args) -> anyhow::Result<()> {
         if !auto_compressed {
             return Err(anyhow::anyhow!("--check requires a ZSO (`.zso`) input"));
         }
-        let tmp = temp_sibling_path(&input_filename);
+        let tmp = temp_sibling_path(&input_filename, "tmp");
         ensure_distinct_files(&input_filename, &tmp)?;
-        validate_output_file(&tmp, true)?;
+        // Unique name + `create_new` + `O_NOFOLLOW`: a hardlink/symlink planted
+        // at an old predictable path is never opened, and a race at the new
+        // path cannot truncate it.
+        let tmp_file = create_temp_file(&tmp)?;
         set_temp_cleanup(Some(tmp.clone()));
         // Reuse `decompressor` (validates header + index + every block).
-        let res = match open_output_file(&tmp) {
-            Ok(tmp_file) => decompressor(DecompressConfig::from_args(&args), input_file, tmp_file),
-            Err(e) => Err(e),
-        };
+        let res = decompressor(DecompressConfig::from_args(&args), input_file, tmp_file);
         set_temp_cleanup(None);
         let _ = std::fs::remove_file(&tmp);
+        if res.is_ok() {
+            info!("ZSO verified successfully!");
+        }
         return res;
     }
 
@@ -118,8 +124,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         .unwrap_or_else(|| input_filename.with_extension(if compressed { "iso" } else { "zso" }));
     debug!("Output file: {:?}", output_filename);
 
-    // Never overwrite the input itself. `open_output_file` truncates, and a
-    // `--force` would otherwise destroy the source before it is fully read.
+    // Never overwrite the input itself. With `--force` the real output is
+    // replaced only by the final rename, so the source is read before it can
+    // be touched.
     ensure_distinct_files(&input_filename, &output_filename)?;
 
     // Validate output file
@@ -139,50 +146,48 @@ fn run(args: Args) -> anyhow::Result<()> {
         displayed_block_size,
     );
 
-    // Atomic output: write to `<output>.tmp` (a sibling, so it's the SAME
-    // filesystem as `output`, not `/tmp`), then `sync_all` + `rename`. The real
-    // output is never truncated, and a failed run never leaves a partial file;
-    // `.tmp` is removed on error. Nothing is moved across drives.
-    let temp_filename = temp_sibling_path(&output_filename);
+    // Atomic output: write to a unique sibling temp (same filesystem as
+    // `output`, never `/tmp`), then `sync_all` + `rename`. The real output is
+    // never truncated; on any failure the temp is removed. Nothing crosses
+    // filesystems.
+    let temp_filename = temp_sibling_path(&output_filename, "tmp");
     ensure_distinct_files(&input_filename, &temp_filename)?;
 
-    // Remember the temp so Ctrl+C (SIGINT) can remove it.
+    // Create (never truncate) our sibling temp. Only paths we successfully
+    // created are registered for SIGINT cleanup, so a pre-existing blocker is
+    // left untouched.
+    let output_file = create_temp_file(&temp_filename)?;
     set_temp_cleanup(Some(temp_filename.clone()));
 
-    // Open a temp output file, not the real one
-    let output_file = match open_output_file(&temp_filename) {
-        Ok(f) => f,
-        Err(e) => {
-            set_temp_cleanup(None);
-            let _ = std::fs::remove_file(&temp_filename);
-            return Err(e);
-        }
-    };
-
-    // Execute compression or decompression
-    let result = if compressed {
+    // Execute compression or decompression, then verify BEFORE publishing.
+    // Everything runs in a closure so a failed verify or rename also clears
+    // the SIGINT path and removes the temp on every error path.
+    let work_result = if compressed {
         decompressor(DecompressConfig::from_args(&args), input_file, output_file)
     } else {
         compressor(CompressConfig::from_args(&args), input_file, output_file)
     };
-
-    match result {
-        Ok(()) => {
-            // Verify BEFORE publishing: a failed verification must not leave a
-            // corrupt result at the real output path.
-            if args.verify {
-                verify_roundtrip(&args, compressed, &input_filename, &temp_filename)?;
+    let result = (|| -> anyhow::Result<()> {
+        work_result?;
+        if args.verify {
+            verify_roundtrip(&args, compressed, &input_filename, &temp_filename)?;
+        }
+        sync_and_rename(&temp_filename, &output_filename)
+    })();
+    set_temp_cleanup(None);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp_filename);
+    } else {
+        info!(
+            "File {} successfully!",
+            if compressed {
+                "compressed"
+            } else {
+                "decompressed"
             }
-            set_temp_cleanup(None);
-            sync_and_rename(&temp_filename, &output_filename)?;
-            Ok(())
-        }
-        Err(e) => {
-            set_temp_cleanup(None);
-            let _ = std::fs::remove_file(&temp_filename);
-            Err(e)
-        }
+        );
     }
+    result
 }
 
 /// `--verify`: check the produced temp result before it is published.
@@ -199,46 +204,46 @@ fn verify_roundtrip(
     input_filename: &Path,
     produced: &Path,
 ) -> anyhow::Result<()> {
-    let restored = verify_temp_path(produced, ".verify-restored.iso");
-    let recompressed = verify_temp_path(produced, ".verify-recompressed.zso");
+    let restored = temp_sibling_path(produced, "verify-restored");
+    let recompressed = temp_sibling_path(produced, "verify-recompressed");
 
     for scratch in [&restored, &recompressed] {
         ensure_distinct_files(input_filename, scratch)?;
         ensure_distinct_files(produced, scratch)?;
-        validate_output_file(&scratch.to_path_buf(), true)?;
     }
 
+    // Only remove scratch paths we actually created; a pre-existing blocker
+    // must never be truncated or deleted.
+    let mut created: Vec<PathBuf> = Vec::new();
     let result = (|| -> anyhow::Result<()> {
         if !compressed {
             let zso = File::open(produced)
                 .map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", produced, e)))?;
-            let restored_file = open_output_file(&restored)?;
+            let restored_file = create_temp_file(&restored)?;
+            created.push(restored.clone());
             decompressor(DecompressConfig::from_args(args), zso, restored_file)?;
             compare_files(input_filename, &restored)
         } else {
             let iso = File::open(produced)
                 .map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", produced, e)))?;
-            let recompressed_file = open_output_file(&recompressed)?;
+            let recompressed_file = create_temp_file(&recompressed)?;
+            created.push(recompressed.clone());
             compressor(CompressConfig::from_args(args), iso, recompressed_file)?;
 
             let zso = File::open(&recompressed).map_err(|e| {
                 anyhow::Error::msg(format!("Cannot open {:?}: {}", recompressed, e))
             })?;
-            let restored_file = open_output_file(&restored)?;
+            let restored_file = create_temp_file(&restored)?;
+            created.push(restored.clone());
             decompressor(DecompressConfig::from_args(args), zso, restored_file)?;
             compare_files(produced, &restored)
         }
     })();
 
-    let _ = std::fs::remove_file(&restored);
-    let _ = std::fs::remove_file(&recompressed);
+    for scratch in created {
+        let _ = std::fs::remove_file(scratch);
+    }
     result
-}
-
-fn verify_temp_path(base: &Path, suffix: &str) -> PathBuf {
-    let mut os = base.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
 }
 
 /// Byte-compare two files in chunks; also checks sizes. No huge allocations.
@@ -409,22 +414,53 @@ fn canonical_or_raw(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn open_output_file(filename: &PathBuf) -> anyhow::Result<File> {
-    debug!("Opening the output file as File in write mode and truncate");
+/// Creates a fresh temp/scratch file. It never truncates an existing path:
+/// `symlink_metadata` rejects symlinks/directories, `create_new` fails if
+/// anything is already there, and on Unix `O_NOFOLLOW` closes the race between
+/// validation and open. Only the caller that succeeded here removes the path.
+fn create_temp_file(filename: &Path) -> anyhow::Result<File> {
+    debug!("Creating a new temporary file at {:?}", filename);
 
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
+    if let Ok(meta) = std::fs::symlink_metadata(filename) {
+        if !meta.file_type().is_file() {
+            return Err(anyhow::anyhow!(
+                "Temp path {:?} is not a regular file",
+                filename
+            ));
+        }
+        return Err(anyhow::anyhow!("Temp path {:?} already exists", filename));
+    }
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options
         .open(filename)
-        .map_err(|e| anyhow::Error::msg(format!("Cannot open output file {:?}: {}", filename, e)))
+        .map_err(|e| anyhow::Error::msg(format!("Cannot create temp file {:?}: {}", filename, e)))
 }
 
-/// `<output>.tmp`, a sibling of `output`, so `rename` stays on the same
-/// filesystem / drive (no `/tmp`, no `EXDEV`).
-fn temp_sibling_path(output: &Path) -> PathBuf {
-    let mut os = output.to_path_buf().into_os_string();
-    os.push(".tmp");
+/// Unique sibling temp: `<base>.<label>.<pid>.<nanos>.<counter>`. Being next
+/// to `base` keeps `rename` on the same filesystem (no `/tmp`, no `EXDEV`);
+/// the suffix stops collisions and planted predictable paths from being used.
+fn temp_sibling_path(base: &Path, label: &str) -> PathBuf {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+
+    let mut os = base.as_os_str().to_os_string();
+    os.push(format!(
+        ".{}.{}.{}.{}",
+        label,
+        std::process::id(),
+        nanos,
+        seq
+    ));
     PathBuf::from(os)
 }
 
@@ -480,5 +516,67 @@ fn print_operation_info(
             info!("LZ4 HC compression: Enabled");
             info!("LZ4 compression: {}", args.level);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod temp_file_tests {
+    use super::create_temp_file;
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "ziso-temp-unit-{}-{}-{}",
+            name,
+            std::process::id(),
+            nanos
+        ))
+    }
+
+    #[test]
+    fn create_temp_file_never_reuses_a_path() {
+        let dir = unique_dir("guards");
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        fs::write(&target, b"KEEP").unwrap();
+
+        let link = dir.join("link");
+        symlink(&target, &link).unwrap();
+        assert!(create_temp_file(&link).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"KEEP");
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+
+        let hard = dir.join("hard");
+        fs::hard_link(&target, &hard).unwrap();
+        assert!(create_temp_file(&hard).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"KEEP");
+
+        let subdir = dir.join("subdir");
+        fs::create_dir(&subdir).unwrap();
+        assert!(create_temp_file(&subdir).is_err());
+        assert!(subdir.is_dir());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_temp_file_sets_0600() {
+        let dir = unique_dir("mode");
+        fs::create_dir_all(&dir).unwrap();
+        let temp = dir.join("fresh");
+        let mut file = create_temp_file(&temp).unwrap();
+        file.write_all(b"data").unwrap();
+        drop(file);
+        let mode = fs::metadata(&temp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

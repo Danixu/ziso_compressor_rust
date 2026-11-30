@@ -95,6 +95,11 @@ fn header_validation() {
     m[16..20].copy_from_slice(&0u32.to_le_bytes());
     assert_rejected(&m, &dir, "block size");
 
+    // an untrusted u32 block_size must be rejected before allocating buffers
+    let mut m = valid_zso();
+    m[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_rejected(&m, &dir, "block size");
+
     // pos_shift > 4 (invalid shift / alignment)
     let mut m = valid_zso();
     m[21] = 5;

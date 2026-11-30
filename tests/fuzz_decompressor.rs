@@ -112,8 +112,11 @@ fn parser_never_panics_on_malformed_input() {
         );
         // no leftover atomic temp on any outcome
         assert!(
-            !dir.join("fuzz.iso.tmp").exists(),
-            "leftover .tmp at iteration {iteration}"
+            !fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .any(|name| name.to_string_lossy().starts_with("fuzz.iso.tmp")),
+            "leftover temp at iteration {iteration}"
         );
     }
 

@@ -50,7 +50,12 @@ fn empty_input_is_rejected_with_specific_error() {
 
     // no 0-byte ZSO generated, no atomic temp left
     assert!(!output.exists(), "no output generated for empty input");
-    assert!(!dir.join("out.zso.tmp").exists(), "no leftover .tmp");
+    let leftovers: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("out.zso.tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
 
     fs::remove_dir_all(&dir).unwrap();
 }

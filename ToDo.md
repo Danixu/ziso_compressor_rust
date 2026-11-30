@@ -164,8 +164,59 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 
 - [x] `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo build --release` green.
 - [x] Roundtrip: small, incompressible, 1–3 bytes, empty (rejected), >2 GB (`#[ignore]` test run manually).
-- [ ] Roundtrip >8 GB: **missing test coverage, not a format limit**. Generating 8+ GiB inputs in CI is expensive, so no automated roundtrip exists. `pos_shift` is chosen from the input size (0 below 2 GiB, 1 below 4 GiB, 2 below 8 GiB, 3 below 16 GiB, 4 above), therefore 8–16 GiB inputs use shift 3 and inputs >= 16 GiB use shift 4: the `.zso` can represent up to ~32 GiB. Typical ISO-sized files (<10 GB) are well inside that range. The checked `u32::try_from` only rejects positions beyond that hard ceiling, instead of silently corrupting the index.
+- [ ] Roundtrip >8 GB: **missing test coverage, not a format limit**. Generating 8+ GiB inputs in CI is expensive, so no automated roundtrip exists. `pos_shift` is now chosen from a worst-case **output**-size bound (header + index + alignment + blocks; shifts 0–4 cover up to ~32 GiB), so 8–16 GiB inputs use shift 3 and inputs >= 16 GiB use shift 4. Typical ISO-sized files (<10 GB) are well inside that range. Any position above `INDEX_POSITION_MASK` is rejected instead of silently corrupting the index.
 - [x] `--hdl-fix`: 2048-multiple + exact roundtrip.
 - [x] `input == output` clear error, input intact; writer/open errors leave no partial output.
 - [x] `--threads 0` rejected, no hang.
-- [x] Corrupt/truncated ZSO -> error, no panic/OOM (fuzz + header tests).
+- [x] Corrupt/truncated ZSO -> error, no panic/OOM (fuzz + header tests). The 33-byte ZSO with `block_size=0xFFFFFFFF` that aborted before the 2026-11-30 audit is now rejected cleanly (audit P0 #4 below).
+
+
+---
+
+## Independent audit — 2026-11-30 (P0 CLOSED; P1/P2/P3 pending)
+
+Method: code + tests only; `ToDo.md` and `README.md` were deliberately ignored as evidence. Four parallel static reviews (compressor, decompressor, CLI/support, tests/CI) plus empirical checks against the real `target/release/ziso`. Baseline: 835 header/index/data mutations produced 0 panics, 0 aborts and 0 timeouts, so the normal malformed-input path is sound. The items below are the remaining gaps.
+
+### P0 — data loss / corruption (CLOSED 2026-11-30)
+
+- [x] **Bit 31 of the index collides with the output size** — `src/compressor.rs:64-73`, `:429-441`, `:468-480`, `:511-516`. `pos_shift` is chosen from the *input* length, but entries store *output* offsets (header + index + alignment + blocks). Reproduced: 2,146,435,072 B random input -> 2,150,627,356 B `.zso`, `pos_shift=0`; last entry `0x802ff81c` masks to `3,141,660` instead of `2,150,625,308`. Compression reports success; decompression fails with `Non-monotonic index table`. Fix: choose `pos_shift` from a worst-case output-size bound (recompute when the shift changes) **and** reject any entry `> INDEX_POSITION_MASK` via `kill_switch`. **Fixed:** `choose_pos_shift()` uses the output bound and `index_entry()` validates every write. **Verified:** 2,146,435,072 B input -> `pos_shift=1`, last entry `0x4017fc0e` = 2,150,627,356 = EOF; byte-exact roundtrip.
+- [x] **`--check` can truncate its own input via a hardlinked `<input>.tmp`** — `src/main.rs:87-103`, `:412-421`. Reproduced: 65,692-byte ZSO + `ln input.zso input.zso.tmp` -> `ziso input.zso --check` leaves `input.zso` at **0 bytes** and deletes the hardlink. **Fixed:** unique sibling temp + `create_new`. **Verified:** `--check` succeeds with the planted hardlink; input and hardlink keep their bytes.
+- [x] **Predictable `.tmp` names follow symlinks and clobber arbitrary files** — `src/main.rs:146-160`, `:202-235`, `:376-387`, `:412-421`. Reproduced: `out.zso.tmp -> victim.txt`, compress to `out.zso` -> `victim.txt` replaced by `ZISO` data. `validate_output_file` uses `exists()` (false for dangling symlinks) and `open_output_file` truncates without `O_NOFOLLOW`/`create_new`. Fix for all temp/scratch paths: unique sibling name (pid + nonce), `create_new(true)`, Unix `O_NOFOLLOW`, `symlink_metadata()` requiring a regular file, mode `0o600`, cleanup only of the path we created. **Fixed:** `temp_sibling_path()` adds pid/nanos/counter, `create_temp_file()` applies `symlink_metadata` + `create_new` + `O_NOFOLLOW` + `0o600`. **Verified:** planted `.tmp` symlink/hardlink untouched, victim intact, no temp left on success or failure.
+- [x] **Header `block_size` is not range-validated -> abort/OOM on a 33-byte file** — `src/decompressor.rs:114-118`, `:255`, `:290`, `:319`, `:491`. Reproduced: structurally valid ZSO with `original_size=1`, `block_size=0xFFFFFFFF` -> `exit 134`, `memory allocation of 4294967295 bytes failed`. Fix: require `2048..=131072` and `% 2048 == 0` (as the CLI does), plus `usize::try_from` and checked arithmetic for every derived allocation. **Fixed:** shared `is_valid_block_size()` in both CLI and ZSO reader; checked stored-size conversion. **Verified:** the 33-byte crafted header exits 1 with `Invalid ZSO block size: 4294967295` (no abort).
+- [x] **Overlong LZ4 streams are silently truncated** — `src/decompressor.rs:20-35`, `:350-382`. `lz4::decompress_partial` is `LZ4_decompress_safe_partial`, which stops on reaching `expected_size`; a stream that would expand further is reported as a successful block. Fix: decode into `expected_size + 1` (or exact `decompress` per padding candidate) and accept only `Ok(n) if n == expected_size`. **Fixed:** exact `decompress` per padding candidate, with padded-block decoding also covered by unit tests. **Verified:** a real 2048-byte LZ4 stream decodes normally; the same stream declared as 1024 bytes is rejected.
+
+**Closure evidence:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (17 unit tests + all integration suites) and `cargo build --release` are green with rustc 1.100.1. The five original reproductions and the final 2 GB roundtrip were re-run against the release binary. Regression tests: `src/compressor.rs`, `src/decompressor.rs`, `src/main.rs`, `tests/temp_file_safety.rs`, `tests/zso_header_validation.rs`.
+
+### P1 — correctness / robustness
+
+- [ ] **Two metadata snapshots during compression** — `src/compressor.rs:25`, `:44-62`, `:330-338`, `:434`, `:516`. `total_blocks`/`original_size` come from the first `metadata()`, the reader re-stats the file. Growth -> writer writes past `index_table` and panics; shrink -> EOF entry written early, trailing zero entries, invalid archive published. Fix: pass one `len` snapshot to the reader and require `index_pos == total_blocks` before the sentinel.
+- [x] **Temp file leaks on verify/publish failure** — `src/main.rs:169-185`. `verify_roundtrip(...)?` and `sync_and_rename(...)?` run before cleanup. Reproduced: verify scratch as a directory -> `out.zso.tmp` (4,132 B) left behind; rename over a directory -> same leak. Fix: wrap both in a closure and clear cleanup + remove temp on every exit path. **Fixed along with P0 #3**; rename-over-directory regression now asserts no unique temp is left.
+- [ ] **Index arithmetic casts in the decompressor** — `src/decompressor.rs:176-184`, `:209-214`, `:481-484`, `:509-515`. `(end-start) as u32` can wrap; `(entry as usize) << pos_shift` overflows on 32-bit targets; first-entry check truncates with `as u32`. Fix: keep positions in `u64`, validate `stored_size <= u32::MAX`, then `usize::try_from`.
+- [ ] **Shutdown is not unconditional** — `src/compressor.rs:181-193`, `:574-596`. Early returns on join errors detach the remaining handles; workers block in `recv()` and never observe `kill_switch` if the reader is stuck. Fix: always join every handle, collect errors, use `recv_timeout(100 ms)` as the decompressor already does.
+- [ ] **Writer finalization after a failed block write** — `src/compressor.rs:417-422` (break then still writes index/HDL/flush), `src/decompressor.rs:570-574` vs `:586-593` (inconsistent break/return). No published corruption, but secondary errors mask the real I/O cause.
+- [ ] **`padding_calculator` overflow** — `src/utils.rs:22-28`: `div_ceil(alignment) * alignment` overflows for positions near `u64::MAX`. Use `checked_add(alignment - 1)` + mask.
+- [ ] **SIGINT handler portability/lifetime** — `src/main.rs:8-9`, `:23-24`, `:283-319`: `signal()` semantics, leaked `CString`s on replacement, `OsStrExt` used outside `cfg(unix)`. Prefer `sigaction` and matching cfg gates. The signal body itself is correctly async-signal-safe.
+
+### P2 — performance / memory
+
+- [ ] **Index is materialised twice** — `src/compressor.rs:526`, `src/decompressor.rs:151-156`: `Vec<u32>` -> full `Vec<u8>` copy (~4 MiB per 2 GiB at 2 KiB blocks, ~134 MiB at 32 GiB). Serialize incrementally to the `BufWriter`; `drop(index_table_bytes)` after decoding.
+- [ ] **`resize()` on ~2 MiB chunk buffers can reallocate** — `src/compressor.rs:263-276`. `reserve(queue_real_size + alignment)` up front. (Do **not** reintroduce the buffer pool: it was benchmarked and rejected.)
+- [ ] **Blocking `recv()` delays shutdown** — `src/compressor.rs:181-193`; use the existing `recv_timeout` pattern.
+- [ ] **Padding retry loop** — `src/decompressor.rs:20-35` can run up to `alignment` (<=16) full decodes on a corrupt block; valid files take the first attempt. Low priority, malformed-input cost only.
+
+### P3 — tests / CI
+
+- [ ] `tests/fuzz_decompressor.rs:99-102` does **not** pass `--decompress`: a mutation that breaks the magic makes the tool compress and the test pass. Add the flag, a child timeout, output-size assertions, and a second baseline with a real LZ4 compressed block (current baseline is entirely raw).
+- [ ] `benches/compress_bench.rs:41-55` discards `status`; a failing binary looks faster. Assert success, add a decompression bench and RAII temp cleanup.
+- [ ] Missing tests: failed `--verify`, failed `sync_and_rename`, block corruption under `--check`, partial last block (all active roundtrips use multiples of 2048), SIGINT cleanup, and `--block-size` recorded in the header (`tests/block_size.rs:61-85`).
+- [ ] `tests/reorder_corruption.rs:38-89` depends on scheduling; assert that reordering actually happened or add a deterministic seam.
+- [ ] `tests/ux_options.rs:42-60` does not clear `RUST_LOG`, which can override `--quiet`.
+- [ ] CI: add `--locked` (a `Cargo.lock` exists), an MSRV job for the declared `1.94.0`, and a scheduled job for the `#[ignore]` >2 GB test. Tag builds in `release.yml` publish without a test gate or binary smoke test.
+- [ ] Test temp dirs are removed only on success; use RAII/`tempfile::TempDir` to avoid multi-GB leaks on assertion failures.
+
+### Verified sound in this audit
+
+- 835 malformed ZSO mutations: no panic, abort or hang.
+- Index monotonicity, `stored_size <= block_size + alignment`, first entry vs. aligned data start, last entry vs. EOF/HDL, `HashMap` reordering, channel shutdown, `ProgressGuard` and cleanup on open/parse errors.
+
+**Implementation order:** P0 #1 -> P0 #2/#3 -> P0 #4 -> P0 #5 -> (P1 #2 leak, same code path) -> remaining P1 -> P2 -> P3. Each P0 fix has a regression test and a `README.md` changelog entry. Next: P1 #1 (single metadata snapshot).
