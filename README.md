@@ -201,7 +201,7 @@ Apache License 2.0
 
 ## Changelog
 
-### 1.0.1
+### 1.0.2
 
 Bugfix release. No output format changes; files using externally valid power-of-two block sizes are unaffected. Archives made with a non-power-of-two `--block-size` are now rejected (see below).
 
@@ -213,6 +213,13 @@ Bugfix release. No output format changes; files using externally valid power-of-
 - **Robustness and internals:** ZSO header/index validation, writer and thread-spawn errors propagated, all worker threads joined on every exit path, no deadlock or finalization after failed writes, overflow-safe padding, LZ4 padding retries limited to real trailing zeroes, bounded MPMC queues (`--queue-size`), 2 MiB buffered I/O and message buffers reserved with their maximum padding, deterministic Ctrl+C cleanup via `sigaction`; unified `Config`, `Progress`, `anyhow` and typed chunks.
 - **Tests and CI:** deterministic fuzzing now forces `--decompress` on raw and LZ4-compressed inputs with timeouts and output checks; benchmarks assert success and cover decompression; new regressions for corrupt blocks under `--check`, short final blocks, `--block-size` in the header and real out-of-order delivery; RAII temp dirs in every fixture. CI uses `--locked` and MSRV 1.100.1, runs the >2 GB test weekly, and gates tagged releases behind tests plus a binary smoke test.
 - **Build toolchain:** Rust 1.100.1 (latest stable) is now the declared minimum and the CI MSRV job; dependencies are refreshed (`libc` 0.2.191, `clap` 4.6.10, `log` 0.4.35, `env_logger` 0.11.12 and transitive crates), use plain `x.y` requirements (Cargo's default caret semantics) so `cargo update` picks the newest compatible minor/patch release within the declared line, and CI actions are updated (`checkout` v7.0.1, `rust-cache` v2.9.3). MUSL builds now enable `mimalloc` with `override` so LZ4HC's per-block C allocation reuses memory instead of doing `mmap`/`munmap` on every 2 KiB block; 4 GiB level-12 compression drops from ~53.7 s to 7.65 s, on par with glibc, with no format or CLI changes.
+
+### 1.0.1
+
+- **Progress output:** compression and decompression now report progress percentage and compression ratio; the shared progress thread is stopped and joined on every exit.
+- **Error reporting:** success is no longer printed when worker threads failed; failures return an error instead.
+- **Release workflow:** updated GitHub Actions (`actions/checkout` v4→v5, `actions/upload-artifact` v4→v5, `actions/download-artifact` v4→v5).
+- **Documentation:** corrected a benchmark rounding (`1.38x`→`1.4x`) and simplified the `1.0.0` initial-release notes.
 
 ### 1.0.0
 
