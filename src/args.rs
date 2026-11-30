@@ -31,7 +31,7 @@ pub struct Args {
     #[arg(long = "nohc", default_value_t = false)]
     pub disable_hc: bool,
 
-    /// The size of every block in the ZSO file (2048-131072, multiple of 2048)(recommended 2048 for HDL).
+    /// The size of every block in the ZSO file (2048-131072, power of two)(recommended 2048 for HDL).
     #[arg(long, default_value_t = 2048, value_parser = parse_block_size)]
     pub block_size: u32,
 
@@ -68,14 +68,14 @@ pub struct Args {
     pub decompress: bool,
 }
 
-/// Clap value parser: `--block-size` must be `2048..=131072` AND a multiple of 2048.
+/// Clap value parser: `--block-size` must be `2048..=131072` AND a power of two.
 fn parse_block_size(value: &str) -> Result<u32, String> {
     let size: u32 = value
         .parse()
         .map_err(|_| format!("'{value}' is not a valid block size"))?;
 
     if !super::types::is_valid_block_size(size) {
-        return Err("block size must be 2048..=131072 and a multiple of 2048".to_string());
+        return Err("block size must be 2048..=131072 and a power of two".to_string());
     }
 
     Ok(size)

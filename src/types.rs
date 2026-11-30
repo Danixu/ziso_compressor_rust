@@ -3,12 +3,17 @@ pub const QUEUE_SIZE: usize = 32;
 pub const QUEUE_TRANSFER_SIZE: usize = 2 * 1024 * 1024;
 pub const LZ4_MAX_ACCELERATION: i32 = 64;
 
-/// Valid ZSO v1 block sizes, enforced both by the CLI and by the ZSO reader.
+/// Block sizes accepted by this tool, enforced both by the CLI and by the ZSO reader.
+///
+/// PCSX2 and the reference ZSO readers require a power of two of at least one
+/// DVD sector, so non-powers such as 6144 are rejected even though they are
+/// multiples of 2048. The upper bound is this tool's allocation limit, not a
+/// format limit.
 pub const MIN_BLOCK_SIZE: u32 = 2048;
 pub const MAX_BLOCK_SIZE: u32 = 131072;
 
 pub fn is_valid_block_size(size: u32) -> bool {
-    (MIN_BLOCK_SIZE..=MAX_BLOCK_SIZE).contains(&size) && size.is_multiple_of(MIN_BLOCK_SIZE)
+    (MIN_BLOCK_SIZE..=MAX_BLOCK_SIZE).contains(&size) && size.is_power_of_two()
 }
 
 /// Maps LZ4 compression level (1-12) to LZ4 *acceleration* `1..=LZ4_MAX_ACCELERATION`.

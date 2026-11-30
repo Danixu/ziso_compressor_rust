@@ -174,7 +174,7 @@ pub fn decompressor(
     // any allocation (a 4 GiB value aborted the process on a 33-byte file).
     if !is_valid_block_size(block_size) {
         return Err(anyhow::anyhow!(
-            "Invalid ZSO block size: {} (expected 2048..=131072, multiple of 2048)",
+            "Invalid ZSO block size: {} (expected 2048..=131072, power of two)",
             block_size
         ));
     }

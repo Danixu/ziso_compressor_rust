@@ -10,15 +10,16 @@ fn run(args: &[&str]) -> std::process::Output {
     Command::new(ziso()).args(args).output().unwrap()
 }
 
-/// P1 "Validar `--block-size` múltiplo de 2048": range 2048..=131072 AND % 2048 == 0.
+/// P1 "Validar `--block-size`": range 2048..=131072 AND power of two.
 #[test]
-fn block_size_must_be_multiple_of_2048_in_range() {
+fn block_size_must_be_power_of_two_in_range() {
     let dir = TempDir::with_prefix("ziso-test-").unwrap();
     let input = dir.path().join("in.iso");
     fs::write(&input, vec![0u8; 8 * 1024 * 1024]).unwrap();
 
-    // rejected: not a multiple of 2048
-    for bad in ["2050", "3000", "2047", "2049", "131070"] {
+    // rejected: not a power of two (6144 and 12288 are multiples of 2048 but
+    // PCSX2 rejects them)
+    for bad in ["2050", "3000", "2047", "2049", "6144", "12288", "131070"] {
         let out = run(&[
             input.to_str().unwrap(),
             dir.path().join(format!("bad-{bad}.zso")).to_str().unwrap(),

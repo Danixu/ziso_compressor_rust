@@ -113,8 +113,8 @@ ziso [OPTIONS] <INPUT> [OUTPUT]
 
 - `--block-size <BLOCK_SIZE>`
   - Block size for the ZSO file.
-  - Valid range: `2048` to `131072`.
-  - Recommended: `2048` for HDL compatibility.
+  - Valid values: powers of two from `2048` to `131072`.
+  - Recommended: `2048` for OPL/HDL compatibility.
 
 - `--hdl-fix`
   - Apply HDL fix alignment to avoid a bug in `hdl_dump`.
@@ -203,9 +203,10 @@ Apache License 2.0
 
 ### 1.0.1
 
-Bugfix release. No output format changes; previously-valid files are unaffected.
+Bugfix release. No output format changes; files using externally valid power-of-two block sizes are unaffected. Archives made with a non-power-of-two `--block-size` are now rejected (see below).
 
 - **Format compatibility and large files:** fixed index bit-31/overflow handling (`pos_shift` now derives from a worst-case output-size bound and every entry is range-checked), `pos_shift` alignment and seeking, padding of stored/raw blocks (including >2 GB, short last blocks and `--hdl-fix`), and checked `u64` -> `usize` conversions. Compression uses one size snapshot, so files that grow or shrink during processing can no longer produce a mismatched archive. The index is serialized/read in 64 KiB chunks instead of duplicating the whole table in memory.
+- **External ZSO compatibility:** `--block-size` and the ZSO reader now accept only powers of two in `2048..=131072`; multiples such as `6144` are rejected because PCSX2 rejects them. `README_ZSO.md` now matches the external CSO/ZSO spec and documents reader-specific limits.
 - **Silent corruption fixed:** out-of-order writer reordering uses real block IDs; overlong LZ4 streams are rejected instead of silently truncated; ZSO `block_size` is range-validated before allocating decompression buffers.
 - **CLI/UX:** working `--quiet`, `--verify` (before publish) and `--check`; forced `--compress`/`--decompress`; validated `--block-size` and `--nohc` at level 12; `--threads >= 1`; clear errors for empty/1-3 byte inputs and `input == output`; success is logged only after the output is published.
 - **Atomic output and temp safety:** writes go to a unique sibling temp (`create_new`, Unix `O_NOFOLLOW`, mode `0600`) published with `sync_all` + `rename`; hardlinks/symlinks are never truncated or followed, and temps are removed on every failure path.
