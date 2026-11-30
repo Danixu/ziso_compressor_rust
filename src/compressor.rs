@@ -82,13 +82,14 @@ pub fn compressor(
         .metadata()
         .map_err(|e| anyhow::Error::msg(format!("Error reading the input file metadata: {}", e)))?;
 
+    let original_size = input_metadata.len();
     let mut input_file = BufReader::with_capacity(QUEUE_TRANSFER_SIZE, input_file);
     let mut output_file = BufWriter::with_capacity(QUEUE_TRANSFER_SIZE, output_file);
 
     debug!("Getting input metadata");
 
     // Reject empty input; never produce a 0-byte ZSO.
-    if input_metadata.len() == 0 {
+    if original_size == 0 {
         return Err(anyhow::anyhow!(
             "The input file is empty (0 bytes); nothing to compress."
         ));
@@ -97,7 +98,7 @@ pub fn compressor(
     // Calculate the number of blocks in the file. `block_size` is `u32`, but
     // `original_size` is `u64`; `div_ceil` on `u64`, then `usize::try_from`.
     // Never `original_size as usize` (truncates on 32-bit targets).
-    let total_blocks_u64 = input_metadata.len().div_ceil(config.block_size as u64);
+    let total_blocks_u64 = original_size.div_ceil(config.block_size as u64);
     let total_blocks: usize = usize::try_from(total_blocks_u64).map_err(|_| {
         anyhow::Error::msg(format!(
             "The input file is too large: {} blocks does not fit in usize on this platform",
@@ -106,10 +107,10 @@ pub fn compressor(
     })?;
     debug!("Number of blocks: {:?}", total_blocks);
     debug!("Last block size: {:?}", {
-        if (input_metadata.len() % config.block_size as u64) == 0 {
+        if (original_size % config.block_size as u64) == 0 {
             config.block_size as u64
         } else {
-            input_metadata.len() % config.block_size as u64
+            original_size % config.block_size as u64
         }
     });
 
@@ -120,7 +121,7 @@ pub fn compressor(
     // The position shift must account for the archive overhead, not just the
     // input size: output offsets include the header, the index table and the
     // alignment padding of every block.
-    let pos_shift = choose_pos_shift(input_metadata.len(), config.block_size)?;
+    let pos_shift = choose_pos_shift(original_size, config.block_size)?;
     debug!("The index shifting will be {} for this iso", pos_shift);
 
     // Data block alignment variables
@@ -132,7 +133,7 @@ pub fn compressor(
     let mut header = [0u8; 24];
     header[0..4].copy_from_slice(b"ZISO"); // Magic string
     header[4..8].copy_from_slice(&24u32.to_le_bytes()); // Header size (always 24)
-    header[8..16].copy_from_slice(&input_metadata.len().to_le_bytes()); // Original size without compress
+    header[8..16].copy_from_slice(&original_size.to_le_bytes()); // Original size without compress
     header[16..20].copy_from_slice(&config.block_size.to_le_bytes()); // Block size
     header[20] = 1; // Format version (v1)
     header[21] = pos_shift; // Index alignment
@@ -183,6 +184,9 @@ pub fn compressor(
 
     // A way to stop all the threads if any of them has failed
     let kill_switch = Arc::new(AtomicBool::new(false));
+    // Spawn/join failures are collected instead of returning early: every
+    // successfully spawned handle must be joined before leaving.
+    let mut errors: Vec<String> = Vec::new();
 
     // Shared progress reporter (single implementation; see `progress.rs`).
     let progress_guard = ProgressGuard::spawn(total_blocks, config.quiet).map_err(|e| {
@@ -213,7 +217,7 @@ pub fn compressor(
 
     // Initialize the workers (compression threads)
     debug!("Initializing the workers");
-    let mut workers = vec![];
+    let mut workers: Vec<Result<thread::JoinHandle<()>, std::io::Error>> = Vec::new();
     for i in 0..config.threads {
         let rx = Arc::clone(&shared_rx_in);
         let tx = tx_out.clone();
@@ -226,6 +230,7 @@ pub fn compressor(
         let worker: Result<thread::JoinHandle<()>, std::io::Error> = thread::Builder::new()
             .name(format!("Worker-{}", i))
             .spawn(move || {
+                crate::block_sigint_in_thread();
                 let mut comp_buffer = vec![0u8; lz4::max_compressed_size(config.block_size as usize)];
 
                 loop {
@@ -239,7 +244,11 @@ pub fn compressor(
                     debug!("Getting a new rx message");
                     let message_opt = {
                         trace!("Pulling the rx queue message");
-                        rx.recv().ok() // ok() returns None if the queue was closed (EOF).
+                        match rx.recv_timeout(Duration::from_millis(100)) {
+                            Ok(message) => Some(message),
+                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => None,
+                        }
                     };
 
                     match message_opt {
@@ -354,12 +363,11 @@ pub fn compressor(
                     }
                 }
             });
-        let worker = worker.map_err(|e| {
+        if let Err(e) = &worker {
+            error!("There was an error creating worker {}: {}", i, e);
             kill_switch.store(true, Ordering::SeqCst);
-            anyhow::Error::msg(format!(
-                "There was an error creating the workers threads: {e}"
-            ))
-        })?;
+            errors.push(format!("Error creating worker {i}: {e}"));
+        }
         workers.push(worker);
     }
 
@@ -377,13 +385,11 @@ pub fn compressor(
     let reader_thread = thread::Builder::new()
         .name("Reader".to_string())
         .spawn(move || {
-            let Ok(file_metadata) = input_file.get_ref().metadata() else {
-                error!("There was an error getting the source file information");
-                reader_kill_switch.store(true, Ordering::SeqCst);
-                return;
-            };
-            let file_size = file_metadata.len();
-
+            crate::block_sigint_in_thread();
+            // Use the single length snapshot taken before the threads started.
+            // Re-statting here could read a different size if the file grew or
+            // shrank concurrently and produce an invalid archive.
+            let file_size = original_size;
             debug!("Total input file size: {} bytes", file_size);
             let mut read_bytes_left = file_size;
             let mut id = 0;
@@ -435,6 +441,7 @@ pub fn compressor(
     let writer_thread = thread::Builder::new()
         .name("Writer".to_string())
         .spawn(move || {
+            crate::block_sigint_in_thread();
             // Variable to keep the blocks order
             let mut expected_id = 0;
             // Out-of-order blocks, keyed by their real ID. A `Vec` indexed by
@@ -468,7 +475,7 @@ pub fn compressor(
                             if let Err(e) = output_file.write_all(&block.data) {
                                 error!("Error writing block {} to output file: {}", expected_id, e);
                                 writer_kill_switch.store(true, Ordering::SeqCst);
-                                break;
+                                return;
                             }
                             expected_id += 1;
 
@@ -553,6 +560,15 @@ pub fn compressor(
                 }
             }
 
+            if index_pos != total_blocks {
+                error!(
+                    "Index table has {} entries, expected {}",
+                    index_pos, total_blocks
+                );
+                writer_kill_switch.store(true, Ordering::SeqCst);
+                return;
+            }
+
             // Set the last block position as EOF
             let Some(entry) = index_entry(outfile_current_pos, pos_shift, false) else {
                 error!("Output position {} is too large for the ZSO index", outfile_current_pos);
@@ -607,44 +623,42 @@ pub fn compressor(
             }
         });
 
-    let writer_thread = writer_thread.map_err(|e| {
-        kill_switch.store(true, Ordering::SeqCst);
-        anyhow::Error::msg(format!("Error creating writer thread: {e}"))
-    })?;
-
-    // Wait for every thread and then finalize the program
-    let reader_thread = reader_thread.map_err(|e| {
-        kill_switch.store(true, Ordering::SeqCst);
-        anyhow::Error::msg(format!("Error creating reader thread: {e}"))
-    })?;
-    match reader_thread.join() {
-        Ok(_) => debug!("Waiting for the reader thread."),
-        Err(e) => {
-            kill_switch.store(true, Ordering::SeqCst);
-            return Err(anyhow::anyhow!("Error waiting for reader thread: {:?}", e));
-        }
-    }
-    for w in workers {
-        match w.join() {
-            Ok(_) => debug!("Waiting for the worker thread."),
-            Err(e) => {
-                kill_switch.store(true, Ordering::SeqCst);
-                return Err(anyhow::anyhow!("Error waiting for worker thread: {:?}", e));
+    // Join EVERY handle, even if an earlier one failed, so no thread is left
+    // detached waiting on a channel that will never be closed.
+    match reader_thread {
+        Ok(handle) => {
+            if let Err(e) = handle.join() {
+                errors.push(format!("Reader thread panicked: {e:?}"));
             }
         }
+        Err(e) => errors.push(format!("Error creating reader thread: {e}")),
     }
-    match writer_thread.join() {
-        Ok(_) => debug!("Waiting for the writer thread."),
-        Err(e) => {
-            kill_switch.store(true, Ordering::SeqCst);
-            return Err(anyhow::anyhow!("Error waiting for writer thread: {:?}", e));
+    for (idx, worker) in workers.into_iter().enumerate() {
+        match worker {
+            Ok(handle) => {
+                if let Err(e) = handle.join() {
+                    errors.push(format!("Worker {} panicked: {e:?}", idx));
+                }
+            }
+            Err(e) => errors.push(format!("Error creating worker {idx}: {e}")),
         }
     }
+    match writer_thread {
+        Ok(handle) => {
+            if let Err(e) = handle.join() {
+                errors.push(format!("Writer thread panicked: {e:?}"));
+            }
+        }
+        Err(e) => errors.push(format!("Error creating writer thread: {e}")),
+    }
 
-    // Ensure the reporter thread is stopped
-    let success = !kill_switch.load(Ordering::SeqCst);
+    // Ensure the reporter thread is stopped on every exit path.
+    let success = errors.is_empty() && !kill_switch.load(Ordering::SeqCst);
     progress_guard.stop(success);
 
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(errors.join("; ")));
+    }
     // Check if any thread failed during processing
     if kill_switch.load(Ordering::SeqCst) {
         return Err(anyhow::anyhow!(

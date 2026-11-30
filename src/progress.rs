@@ -147,7 +147,10 @@ impl ProgressGuard {
         let reporter = progress.clone();
         let thread = thread::Builder::new()
             .name("Reporter".to_string())
-            .spawn(move || reporter.run())?;
+            .spawn(move || {
+                crate::block_sigint_in_thread();
+                reporter.run()
+            })?;
 
         Ok(ProgressGuard {
             progress,

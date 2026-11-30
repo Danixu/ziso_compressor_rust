@@ -5,6 +5,7 @@ use config::{CompressConfig, DecompressConfig};
 // Set while a unique sibling temp exists; a Ctrl+C handler removes it with
 // `unlink` (async-signal-safe). Old pointers are intentionally leaked: the
 // handler may still be using them when the path is replaced.
+#[cfg(unix)]
 static TEMP_TO_CLEANUP: std::sync::atomic::AtomicPtr<std::os::raw::c_char> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 mod compressor;
@@ -17,7 +18,7 @@ use args::Args;
 use clap::Parser;
 use compressor::compressor;
 use decompressor::decompressor;
-use log::{debug, info, trace};
+use log::{debug, error, info, trace};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 #[cfg(unix)]
@@ -285,6 +286,25 @@ fn compare_files(a: &Path, b: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Worker threads block SIGINT so the handler always runs on the main thread,
+/// which is the only thread that swaps (and frees) the path pointer.
+#[cfg(unix)]
+pub(crate) fn block_sigint_in_thread() {
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut mask);
+        libc::sigaddset(&mut mask, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut());
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn block_sigint_in_thread() {}
+
+/// Publishes the path the SIGINT handler must unlink. SIGINT is blocked on the
+/// main thread while the pointer is swapped, and every other thread blocks it
+/// permanently, so the handler can never read a freed `CString`.
+#[cfg(unix)]
 fn set_temp_cleanup(path: Option<PathBuf>) {
     let ptr = match path {
         Some(p) => std::ffi::CString::new(p.as_os_str().as_bytes())
@@ -292,37 +312,63 @@ fn set_temp_cleanup(path: Option<PathBuf>) {
             .unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
     };
-    TEMP_TO_CLEANUP.store(ptr, Ordering::SeqCst);
-}
 
-/// On Ctrl+C (SIGINT): remove the atomic temp file and exit. Uses `libc`.
-fn install_ctrlc_temp_cleanup() {
-    #[cfg(unix)]
-    {
-        unsafe extern "C" fn handle_sigint(_sig: i32) {
-            // Only async-signal-safe calls here: `unlink`, `write`, `_exit`.
-            // No mutex, allocation or `std::fs` in a signal context.
-            let temp = TEMP_TO_CLEANUP.load(Ordering::SeqCst);
-            if !temp.is_null() {
-                unsafe { libc::unlink(temp) };
-            }
-            let msg = b"\nziso: interrupted (SIGINT)\n";
-            unsafe {
-                libc::write(
-                    libc::STDERR_FILENO,
-                    msg.as_ptr() as *const libc::c_void,
-                    msg.len(),
-                );
-                // 130 = 128 + SIGINT(2)
-                libc::_exit(130);
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut mask);
+        libc::sigaddset(&mut mask, libc::SIGINT);
+        // If blocking fails, keep the old pointer leaked instead of risking a
+        // use-after-free in a handler that may already be running.
+        let blocked = libc::pthread_sigmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut()) == 0;
+        let old = TEMP_TO_CLEANUP.swap(ptr, Ordering::SeqCst);
+        if blocked {
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &mask, std::ptr::null_mut());
+            if !old.is_null() {
+                drop(std::ffi::CString::from_raw(old));
             }
         }
-
-        // `unsafe`: registering a signal handler. `handle_sigint` runs in a
-        // signal context and only calls async-light cleanup.
-        unsafe { libc::signal(libc::SIGINT, handle_sigint as *const () as usize) };
     }
 }
+
+#[cfg(not(unix))]
+fn set_temp_cleanup(_path: Option<PathBuf>) {}
+
+/// On Ctrl+C (SIGINT): remove the atomic temp file and exit. Uses `sigaction`
+/// for deterministic handler semantics instead of legacy `signal()`.
+#[cfg(unix)]
+fn install_ctrlc_temp_cleanup() {
+    unsafe extern "C" fn handle_sigint(_sig: libc::c_int) {
+        // Only async-signal-safe calls here: `unlink`, `write`, `_exit`.
+        // No mutex, allocation or `std::fs` in a signal context.
+        let temp = TEMP_TO_CLEANUP.load(Ordering::SeqCst);
+        if !temp.is_null() {
+            unsafe { libc::unlink(temp) };
+        }
+        let msg = b"\nziso: interrupted (SIGINT)\n";
+        unsafe {
+            libc::write(
+                libc::STDERR_FILENO,
+                msg.as_ptr() as *const libc::c_void,
+                msg.len(),
+            );
+            // 130 = 128 + SIGINT(2)
+            libc::_exit(130);
+        }
+    }
+
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handle_sigint as *const () as usize;
+        libc::sigemptyset(&mut action.sa_mask);
+        action.sa_flags = libc::SA_RESTART;
+        if libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()) != 0 {
+            error!("Could not install the SIGINT cleanup handler");
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn install_ctrlc_temp_cleanup() {}
 
 fn open_input_file(filename: &PathBuf) -> anyhow::Result<File> {
     if !filename.exists() || !filename.is_file() {

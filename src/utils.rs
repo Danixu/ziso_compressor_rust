@@ -24,7 +24,13 @@ pub fn padding_calculator(pos_shift: u8, position: u64) -> u64 {
         return position;
     };
 
-    position.div_ceil(alignment) * alignment
+    // `position + alignment - 1` can overflow near `u64::MAX`. In that case
+    // there is no larger aligned value to return; leaving the position
+    // unchanged avoids a panic and a backwards seek.
+    position
+        .checked_add(alignment - 1)
+        .map(|rounded| rounded & !(alignment - 1))
+        .unwrap_or(position)
 }
 
 #[cfg(test)]
@@ -62,5 +68,13 @@ mod tests {
     #[test]
     fn padding_calculator_invalid_shift_does_not_panic() {
         assert_eq!(padding_calculator(64, 1234), 1234);
+    }
+
+    #[test]
+    fn padding_calculator_does_not_overflow_near_u64_max() {
+        // The old `div_ceil(alignment) * alignment` overflowed in debug builds.
+        assert_eq!(padding_calculator(1, u64::MAX), u64::MAX);
+        assert_eq!(padding_calculator(4, u64::MAX - 15), u64::MAX - 15);
+        assert_eq!(padding_calculator(4, u64::MAX - 16), u64::MAX - 15);
     }
 }

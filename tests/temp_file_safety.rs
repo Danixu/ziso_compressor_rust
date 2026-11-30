@@ -3,11 +3,12 @@
 
 #[cfg(unix)]
 mod unix {
-    use std::fs;
+    use std::fs::{self, File};
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::thread;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn ziso() -> &'static str {
         env!("CARGO_BIN_EXE_ziso")
@@ -151,6 +152,71 @@ mod unix {
         );
         assert!(output.is_file(), "rename should replace the symlink itself");
         assert_eq!(&fs::read(&output).unwrap()[..4], b"ZISO");
+        assert_no_temp(&dir, "out.zso.tmp.");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// P1 #7: the `sigaction` handler must unlink the unique temp and exit 130.
+    #[test]
+    fn sigint_removes_temp_and_does_not_publish() {
+        let dir = unique_dir("sigint");
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("in.iso");
+        let output = dir.join("out.zso");
+        // Sparse file: cheap to create, but large enough to keep the compressor
+        // alive while the test sends SIGINT.
+        File::create(&input)
+            .unwrap()
+            .set_len(512 * 1024 * 1024)
+            .unwrap();
+
+        let mut child = Command::new(ziso())
+            .args([
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "--threads",
+                "1",
+                "--quiet",
+            ])
+            .spawn()
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let created = fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+                .any(|name| name.starts_with("out.zso.tmp."));
+            if created {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("the unique temp was never created");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // SAFETY: `kill` only sends a signal to the child we spawned.
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            match child.try_wait().unwrap() {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("SIGINT did not terminate the child");
+                }
+                None => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        assert_eq!(status.code(), Some(130), "unexpected exit status: {status}");
+        assert!(!output.exists(), "a partial output was published");
         assert_no_temp(&dir, "out.zso.tmp.");
 
         fs::remove_dir_all(&dir).unwrap();

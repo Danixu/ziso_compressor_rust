@@ -41,6 +41,43 @@ fn decompress_padded_block(
     None
 }
 
+/// Absolute byte position encoded by an index entry (`bit 31` is a flag, not
+/// part of the position). Keeping this in `u64` avoids overflowing `usize` on
+/// 32-bit targets when `pos_shift > 0`.
+fn entry_position(entry: u32, pos_shift: u8) -> u64 {
+    u64::from(entry & INDEX_POSITION_MASK) << pos_shift
+}
+
+/// Checks index monotonicity and per-block stored size before any worker
+/// reads data. Positions are absolute bytes; shifting them twice here would
+/// reject valid archives with `pos_shift > 0`.
+fn validate_index_table(index_table: &[u32], pos_shift: u8, block_size: u32) -> anyhow::Result<()> {
+    let alignment = 1u64 << pos_shift;
+    for window in index_table.windows(2) {
+        let start = entry_position(window[0], pos_shift);
+        let end = entry_position(window[1], pos_shift);
+        if end < start {
+            return Err(anyhow::anyhow!(
+                "Non-monotonic index table: {} then {}",
+                start,
+                end
+            ));
+        }
+        // `entry_position` already applied `<< pos_shift`; shifting again
+        // would report 4096 for a 2048-byte stored block.
+        let stored_size = end - start;
+        if stored_size > u64::from(block_size) + alignment {
+            return Err(anyhow::anyhow!(
+                "Invalid index table: block stored size {} exceeds block_size {} + alignment {}",
+                stored_size,
+                block_size,
+                alignment
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Returns the real (unpadded) size of a block. The stored block may include
 /// alignment padding, so the size cannot be taken from the index alone.
 fn expected_block_size(original_size: u64, block_size: u32, block_index: usize) -> usize {
@@ -172,29 +209,7 @@ pub fn decompressor(
     // Index integrity: entries are monotonic positions (`pos >> pos_shift`,
     // bit 31 = uncompressed), stored sizes are `end - start`, and a stored
     // block is at most `block_size` plus alignment padding.
-    {
-        let alignment = 1u64 << pos_shift;
-        for window in index_table.windows(2) {
-            let start = (window[0] & INDEX_POSITION_MASK) as u64;
-            let end = (window[1] & INDEX_POSITION_MASK) as u64;
-            if end < start {
-                return Err(anyhow::anyhow!(
-                    "Non-monotonic index table: {} then {}",
-                    start,
-                    end
-                ));
-            }
-            let stored_size = (end - start) << pos_shift;
-            if stored_size > block_size as u64 + alignment {
-                return Err(anyhow::anyhow!(
-                    "Invalid index table: block stored size {} exceeds block_size {} + alignment {}",
-                    stored_size,
-                    block_size,
-                    alignment
-                ));
-            }
-        }
-    }
+    validate_index_table(&index_table, pos_shift, block_size)?;
 
     // Verify the index table integrity
     debug!("Verifying the index table integrity");
@@ -217,16 +232,18 @@ pub fn decompressor(
         index_table[index_table.len() - 1]
     );
 
-    let first_block_position = index_table[0] & INDEX_POSITION_MASK;
-    if first_block_position != (current_pos >> pos_shift) as u32 {
+    if entry_position(index_table[0], pos_shift) != current_pos {
         return Err(anyhow::anyhow!(
             "The first entry of the index table must match the compressed data start position: {}",
-            (current_pos >> pos_shift) as u32
+            current_pos
         ));
     } else {
-        let index_calculated_size =
-            ((index_table[index_table.len() - 1] & INDEX_POSITION_MASK) as u64) << pos_shift;
-        let rounded_size = index_calculated_size.div_ceil(2048) * 2048;
+        let index_calculated_size = entry_position(index_table[index_table.len() - 1], pos_shift);
+        let rounded_size = index_calculated_size
+            .checked_add(2047)
+            .ok_or_else(|| anyhow::anyhow!("Index end position is too large"))?
+            / 2048
+            * 2048;
 
         if real_file_size != index_calculated_size && real_file_size != rounded_size {
             return Err(anyhow::anyhow!(
@@ -248,6 +265,8 @@ pub fn decompressor(
 
     // A way to stop all the threads if any of them has failed
     let kill_switch = Arc::new(AtomicBool::new(false));
+    // Collect spawn/join failures; never return before every handle is joined.
+    let mut errors: Vec<String> = Vec::new();
 
     // Shared progress reporter (single implementation; see `progress.rs`).
     let total_blocks = index_table.len() - 1;
@@ -281,7 +300,7 @@ pub fn decompressor(
 
     // Initialize the workers (compression threads)
     debug!("Initializing the workers");
-    let mut workers = vec![];
+    let mut workers: Vec<Result<thread::JoinHandle<()>, std::io::Error>> = Vec::new();
 
     for i in 0..config.threads {
         let rx = Arc::clone(&shared_rx_in);
@@ -295,6 +314,7 @@ pub fn decompressor(
         let worker: Result<thread::JoinHandle<()>, std::io::Error> = thread::Builder::new()
             .name(format!("Worker-{}", i))
             .spawn(move || {
+                crate::block_sigint_in_thread();
                 // Thread worker
                 debug!("Worker thread started");
                 debug!("Creating the decompression buffer with a size of {}", block_size);
@@ -436,12 +456,11 @@ pub fn decompressor(
                     }
                 }
             });
-        let worker = worker.map_err(|e| {
+        if let Err(e) = &worker {
+            error!("There was an error creating worker {}: {}", i, e);
             kill_switch.store(true, Ordering::SeqCst);
-            anyhow::Error::msg(format!(
-                "There was an error creating the workers threads: {e}"
-            ))
-        })?;
+            errors.push(format!("Error creating worker {i}: {e}"));
+        }
         workers.push(worker);
     }
 
@@ -459,6 +478,7 @@ pub fn decompressor(
     let reader_thread = thread::Builder::new()
         .name("Reader".to_string())
         .spawn(move || {
+            crate::block_sigint_in_thread();
             // Reader thread
             let mut current_block: usize = 0;
             let mut id = 0;
@@ -488,11 +508,27 @@ pub fn decompressor(
                     current_block,
                     current_block + readable_blocks
                 );
-                let starting_position =
-                    ((index_table[current_block] & INDEX_POSITION_MASK) as usize) << pos_shift;
-                let ending_position = ((index_table[current_block + readable_blocks]
-                    & INDEX_POSITION_MASK) as usize)
-                    << pos_shift;
+                let starting_raw = entry_position(index_table[current_block], pos_shift);
+                let ending_raw =
+                    entry_position(index_table[current_block + readable_blocks], pos_shift);
+                if ending_raw < starting_raw {
+                    error!("Non-monotonic index table at block {}", current_block);
+                    reader_kill_switch.store(true, Ordering::SeqCst);
+                    return;
+                }
+                let Ok(starting_position) = usize::try_from(starting_raw) else {
+                    error!(
+                        "Block {} starts beyond usize on this platform",
+                        current_block
+                    );
+                    reader_kill_switch.store(true, Ordering::SeqCst);
+                    return;
+                };
+                let Ok(ending_position) = usize::try_from(ending_raw) else {
+                    error!("Block {} ends beyond usize on this platform", current_block);
+                    reader_kill_switch.store(true, Ordering::SeqCst);
+                    return;
+                };
 
                 debug!("Starting position: {}", starting_position);
                 debug!("Ending position: {}", ending_position);
@@ -517,12 +553,10 @@ pub fn decompressor(
                         (index_table[current_block + i] & INDEX_UNCOMPRESSED_FLAG) == 0;
 
                     // Calculate the block size
-                    let start_offset_raw: u64 =
-                        ((index_table[current_block + i] & INDEX_POSITION_MASK) as u64)
-                            << pos_shift;
-                    let end_offset_raw: u64 =
-                        ((index_table[current_block + i + 1] & INDEX_POSITION_MASK) as u64)
-                            << pos_shift;
+                    let start_offset_raw =
+                        entry_position(index_table[current_block + i], pos_shift);
+                    let end_offset_raw =
+                        entry_position(index_table[current_block + i + 1], pos_shift);
                     cb_blocksize[i] = match u32::try_from(end_offset_raw - start_offset_raw) {
                         Ok(size) => size,
                         Err(_) => {
@@ -564,6 +598,7 @@ pub fn decompressor(
     let writer_thread = thread::Builder::new()
         .name("Writer".to_string())
         .spawn(move || {
+            crate::block_sigint_in_thread();
             // Variable to keep the blocks order
             let mut expected_id = 0;
             // Out-of-order blocks keyed by real ID (see compressor): a ring
@@ -591,7 +626,7 @@ pub fn decompressor(
                             if let Err(e) = output_file.write_all(&block.data) {
                                 error!("Error writing block {} to output file: {}", expected_id, e);
                                 writer_kill_switch.store(true, Ordering::SeqCst);
-                                break;
+                                return;
                             }
                             expected_id += 1;
 
@@ -643,52 +678,42 @@ pub fn decompressor(
             }
         });
 
-    let writer_thread = writer_thread.map_err(|e| {
-        kill_switch.store(true, Ordering::SeqCst);
-        anyhow::Error::msg(format!("Error creating writer thread: {e}"))
-    })?;
-
-    // Wait for every thread and then finalize the program
-    // Wait for the reader thread to finish
-    let reader_result = reader_thread
-        .map_err(|e| {
-            kill_switch.store(true, Ordering::SeqCst);
-            anyhow::Error::msg(format!("Error creating reader thread: {e}"))
-        })?
-        .join()
-        .map_err(|_| anyhow::anyhow!("Reader thread panicked"));
-
-    if reader_result.is_err() {
-        kill_switch.store(true, Ordering::SeqCst);
-        return reader_result.map(|_| ());
-    }
-
-    debug!("Reader thread finished successfully");
-
-    // Wait for all worker threads to finish
-    for (idx, w) in workers.into_iter().enumerate() {
-        match w.join() {
-            Ok(_) => debug!("Worker thread {} finished successfully", idx),
-            Err(_) => {
-                kill_switch.store(true, Ordering::SeqCst);
-                return Err(anyhow::anyhow!("Worker thread {} panicked", idx));
+    // Join EVERY handle, even if an earlier one failed, so no thread is left
+    // detached waiting on a channel that will never be closed.
+    match reader_thread {
+        Ok(handle) => {
+            if let Err(e) = handle.join() {
+                errors.push(format!("Reader thread panicked: {e:?}"));
             }
         }
+        Err(e) => errors.push(format!("Error creating reader thread: {e}")),
     }
-
-    // Wait for the writer thread to finish
-    match writer_thread.join() {
-        Ok(_) => debug!("Writer thread finished successfully"),
-        Err(_) => {
-            kill_switch.store(true, Ordering::SeqCst);
-            return Err(anyhow::anyhow!("Writer thread panicked"));
+    for (idx, worker) in workers.into_iter().enumerate() {
+        match worker {
+            Ok(handle) => {
+                if let Err(e) = handle.join() {
+                    errors.push(format!("Worker {} panicked: {e:?}", idx));
+                }
+            }
+            Err(e) => errors.push(format!("Error creating worker {idx}: {e}")),
         }
     }
+    match writer_thread {
+        Ok(handle) => {
+            if let Err(e) = handle.join() {
+                errors.push(format!("Writer thread panicked: {e:?}"));
+            }
+        }
+        Err(e) => errors.push(format!("Error creating writer thread: {e}")),
+    }
 
-    // Ensure the reporter thread is stopped
-    let success = !kill_switch.load(Ordering::SeqCst);
+    // Ensure the reporter thread is stopped on every exit path.
+    let success = errors.is_empty() && !kill_switch.load(Ordering::SeqCst);
     progress_guard.stop(success);
 
+    if !errors.is_empty() {
+        return Err(anyhow::anyhow!(errors.join("; ")));
+    }
     // Check if any thread failed during processing
     if kill_switch.load(Ordering::SeqCst) {
         return Err(anyhow::anyhow!(
@@ -701,8 +726,34 @@ pub fn decompressor(
 
 #[cfg(test)]
 mod tests {
-    use super::{decompress_padded_block, expected_block_size};
+    use super::{
+        decompress_padded_block, entry_position, expected_block_size, validate_index_table,
+    };
+    use crate::types::{INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG};
     use lzzzz::{lz4, lz4_hc};
+
+    #[test]
+    fn entry_position_ignores_flag_and_keeps_u64() {
+        assert_eq!(entry_position(32, 0), 32);
+        assert_eq!(entry_position(32 | INDEX_UNCOMPRESSED_FLAG, 1), 64);
+        assert_eq!(
+            entry_position(INDEX_POSITION_MASK, 4),
+            u64::from(INDEX_POSITION_MASK) << 4
+        );
+    }
+
+    #[test]
+    fn validates_uncompressed_entries_with_pos_shift() {
+        // Bit 31 marks a stored (uncompressed) block; it is not part of the
+        // position. Entries are shifted by 1, so a raw delta of 1024 means a
+        // 2048-byte stored block.
+        let table = [0x8000_0010u32, 0x8000_0410u32];
+        validate_index_table(&table, 1, 2048).unwrap();
+
+        // 2052 bytes is one byte over `block_size + alignment` (2048 + 2).
+        let too_large = [0x8000_0010u32, 0x8000_0426u32];
+        assert!(validate_index_table(&too_large, 1, 2048).is_err());
+    }
 
     #[test]
     fn decompresses_block_with_zero_padding() {
