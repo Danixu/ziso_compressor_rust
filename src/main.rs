@@ -153,6 +153,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         displayed_block_size,
     );
 
+    // Validate compression options before creating any temporary output.
+    let compress_config = CompressConfig::from_args(&args)?;
+
     // Atomic output: write to a unique sibling temp (same filesystem as
     // `output`, never `/tmp`), then `sync_all` + `rename`. The real output is
     // never truncated; on any failure the temp is removed. Nothing crosses
@@ -172,7 +175,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     let work_result = if compressed {
         decompressor(DecompressConfig::from_args(&args), input_file, output_file)
     } else {
-        compressor(CompressConfig::from_args(&args), input_file, output_file)
+        compressor(compress_config, input_file, output_file)
     };
     let result = (|| -> anyhow::Result<()> {
         work_result?;
@@ -235,7 +238,7 @@ fn verify_roundtrip(
                 .map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", produced, e)))?;
             let recompressed_file = create_temp_file(&recompressed)?;
             created.push(recompressed.clone());
-            compressor(CompressConfig::from_args(args), iso, recompressed_file)?;
+            compressor(CompressConfig::from_args(args)?, iso, recompressed_file)?;
 
             let zso = File::open(&recompressed).map_err(|e| {
                 anyhow::Error::msg(format!("Cannot open {:?}: {}", recompressed, e))
