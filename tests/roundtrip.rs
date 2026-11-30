@@ -1,17 +1,9 @@
 use std::fs;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::TempDir;
 
 fn ziso() -> &'static str {
     env!("CARGO_BIN_EXE_ziso")
-}
-
-fn unique_dir(name: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("ziso-{}-{}-{}", name, std::process::id(), nanos))
 }
 
 /// Deterministic high-entropy bytes (splitmix64). LZ4 cannot compress these, so
@@ -32,12 +24,11 @@ fn pseudo_random_bytes(len: usize) -> Vec<u8> {
 
 #[test]
 fn incompressible_first_block_roundtrips() {
-    let dir = unique_dir("roundtrip");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
 
-    let input = dir.join("input.iso");
-    let compressed = dir.join("output.zso");
-    let output = dir.join("output.iso");
+    let input = dir.path().join("input.iso");
+    let compressed = dir.path().join("output.zso");
+    let output = dir.path().join("output.iso");
 
     let data = pseudo_random_bytes(1024 * 1024);
     fs::write(&input, &data).unwrap();
@@ -69,6 +60,57 @@ fn incompressible_first_block_roundtrips() {
     assert!(status.success(), "decompression failed");
 
     assert_eq!(fs::read(&output).unwrap(), data, "roundtrip mismatch");
+}
 
-    fs::remove_dir_all(&dir).unwrap();
+/// The active roundtrips used multiples of 2048; a short final block must not
+/// inherit padding from the previous block or extend the restored file.
+#[test]
+fn partial_last_block_roundtrips() {
+    const BLOCK_SIZE: usize = 2048;
+    const LEN: usize = 2 * BLOCK_SIZE + 777;
+
+    let dir = TempDir::with_prefix("ziso-partial-").unwrap();
+    let input = dir.path().join("input.iso");
+    let compressed = dir.path().join("output.zso");
+    let output = dir.path().join("output.iso");
+    let data = pseudo_random_bytes(LEN);
+    fs::write(&input, &data).unwrap();
+
+    let compress = Command::new(ziso())
+        .args([
+            input.to_str().unwrap(),
+            compressed.to_str().unwrap(),
+            "--force",
+            "--nohc",
+            "-l",
+            "1",
+            "--threads",
+            "2",
+        ])
+        .status()
+        .unwrap();
+    assert!(compress.success(), "compression failed");
+
+    let zso = fs::read(&compressed).unwrap();
+    assert_eq!(
+        u64::from_le_bytes(zso[8..16].try_into().unwrap()),
+        LEN as u64,
+        "header original_size mismatch"
+    );
+    // 3 blocks (2 full + 1 partial) plus the EOF entry at index 3.
+    let last = u32::from_le_bytes(zso[(24 + 3 * 4)..(24 + 4 * 4)].try_into().unwrap());
+    assert_eq!(
+        last & 0x7FFF_FFFF,
+        zso.len() as u32,
+        "EOF index entry must point to the end of the archive"
+    );
+
+    let decompress = Command::new(ziso())
+        .args([compressed.to_str().unwrap(), output.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(decompress.success(), "decompression failed");
+    let restored = fs::read(&output).unwrap();
+    assert_eq!(restored.len(), LEN, "partial block changed the output size");
+    assert_eq!(restored, data, "partial block was corrupted");
 }

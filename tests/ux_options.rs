@@ -1,19 +1,19 @@
 //! Coverage for the P3 UX options `--quiet`, `--check` and `--verify`.
+use tempfile::TempDir;
 
-use std::path::PathBuf;
+use std::fs;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn ziso() -> &'static str {
     env!("CARGO_BIN_EXE_ziso")
 }
 
-fn unique_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("ziso-ux-{}-{}", std::process::id(), nanos))
+/// `RUST_LOG` from the environment can override `--quiet`; every child gets a
+/// clean environment so these assertions test the flag, not the host shell.
+fn ziso_cmd() -> Command {
+    let mut cmd = Command::new(ziso());
+    cmd.env_remove("RUST_LOG");
+    cmd
 }
 
 fn input_bytes(len: usize) -> Vec<u8> {
@@ -32,14 +32,13 @@ fn input_bytes(len: usize) -> Vec<u8> {
 
 #[test]
 fn quiet_suppresses_output_but_still_compresses() {
-    let dir = unique_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    let input = dir.join("in.iso");
-    let output = dir.join("out.zso");
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
+    let input = dir.path().join("in.iso");
+    let output = dir.path().join("out.zso");
     let data = input_bytes(256 * 1024);
     std::fs::write(&input, &data).unwrap();
 
-    let result = Command::new(ziso())
+    let result = ziso_cmd()
         .args([
             input.to_str().unwrap(),
             output.to_str().unwrap(),
@@ -59,19 +58,16 @@ fn quiet_suppresses_output_but_still_compresses() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(output.exists() && std::fs::metadata(&output).unwrap().len() > 0);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn check_validates_zso_without_extracting() {
-    let dir = unique_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    let input = dir.join("in.iso");
-    let zso = dir.join("out.zso");
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
+    let input = dir.path().join("in.iso");
+    let zso = dir.path().join("out.zso");
     std::fs::write(&input, input_bytes(256 * 1024)).unwrap();
 
-    let make = Command::new(ziso())
+    let make = ziso_cmd()
         .args([
             input.to_str().unwrap(),
             zso.to_str().unwrap(),
@@ -82,13 +78,13 @@ fn check_validates_zso_without_extracting() {
         .unwrap();
     assert!(make.success());
 
-    let check = Command::new(ziso())
+    let check = ziso_cmd()
         .args([zso.to_str().unwrap(), "--check", "--quiet"])
         .status()
         .unwrap();
     assert!(check.success(), "valid ZSO rejected by --check");
 
-    let bad = Command::new(ziso())
+    let bad = ziso_cmd()
         .args([input.to_str().unwrap(), "--check", "--quiet"])
         .status()
         .unwrap();
@@ -96,24 +92,22 @@ fn check_validates_zso_without_extracting() {
 
     // No throwaway output must be left behind.
     assert_eq!(
-        std::fs::read_dir(&dir).unwrap().count(),
+        std::fs::read_dir(dir.path()).unwrap().count(),
         2,
         "--check left a temporary file"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn verify_works_for_compression_and_decompression() {
-    let dir = unique_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    let input = dir.join("in.iso");
-    let zso = dir.join("out.zso");
-    let restored = dir.join("restored.iso");
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
+    let input = dir.path().join("in.iso");
+    let zso = dir.path().join("out.zso");
+    let restored = dir.path().join("restored.iso");
     let data = input_bytes(512 * 1024);
     std::fs::write(&input, &data).unwrap();
 
-    let compress = Command::new(ziso())
+    let compress = ziso_cmd()
         .args([
             input.to_str().unwrap(),
             zso.to_str().unwrap(),
@@ -125,7 +119,7 @@ fn verify_works_for_compression_and_decompression() {
         .unwrap();
     assert!(compress.success(), "--verify failed on compression");
 
-    let decompress = Command::new(ziso())
+    let decompress = ziso_cmd()
         .args([
             zso.to_str().unwrap(),
             restored.to_str().unwrap(),
@@ -139,9 +133,66 @@ fn verify_works_for_compression_and_decompression() {
     assert_eq!(std::fs::read(&restored).unwrap(), data);
 
     assert_eq!(
-        std::fs::read_dir(&dir).unwrap().count(),
+        std::fs::read_dir(dir.path()).unwrap().count(),
         3,
         "--verify left scratch files behind"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--check` reuses the full decompressor, so corruption in a data block must
+/// be rejected even though the header and index are untouched.
+#[test]
+fn check_rejects_block_corruption() {
+    let dir = TempDir::with_prefix("ziso-check-corrupt-").unwrap();
+    let input = dir.path().join("in.iso");
+    let zso = dir.path().join("out.zso");
+    fs::write(&input, vec![0x5A; 8 * 1024]).unwrap();
+
+    let make = ziso_cmd()
+        .args([input.to_str().unwrap(), zso.to_str().unwrap(), "--quiet"])
+        .status()
+        .unwrap();
+    assert!(make.success(), "baseline compression failed");
+
+    let valid = ziso_cmd()
+        .args([zso.to_str().unwrap(), "--check", "--quiet"])
+        .status()
+        .unwrap();
+    assert!(valid.success(), "valid ZSO was rejected by --check");
+
+    let bytes = fs::read(&zso).unwrap();
+    let first_entry = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+    let data_start = (first_entry & 0x7FFF_FFFF) as usize;
+    assert!(
+        data_start > 32 && data_start + 1 < bytes.len(),
+        "unexpected index layout: first entry {first_entry:#010x}"
+    );
+
+    let mut corrupted = bytes.clone();
+    for byte in corrupted[data_start..].iter_mut() {
+        *byte = 0xFF;
+    }
+    fs::write(&zso, &corrupted).unwrap();
+
+    let check = ziso_cmd()
+        .args([zso.to_str().unwrap(), "--check", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(
+        !check.status.success(),
+        "--check accepted a corrupted block"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(!combined.contains("panicked"), "check panicked: {combined}");
+    assert!(
+        !fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with("out.zso.tmp")),
+        "--check left a temp file after a corrupt block"
+    );
 }

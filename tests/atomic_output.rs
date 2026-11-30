@@ -1,18 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::TempDir;
 
 fn ziso() -> &'static str {
     env!("CARGO_BIN_EXE_ziso")
-}
-
-fn unique_dir(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("ziso-{}-{}-{}", name, std::process::id(), nanos))
 }
 
 fn assert_no_temp(dir: &std::path::Path, prefix: &str) {
@@ -28,11 +19,10 @@ fn assert_no_temp(dir: &std::path::Path, prefix: &str) {
 /// real output is NOT truncated. The temp is a unique sibling, never `/tmp`.
 #[test]
 fn on_error_real_output_is_untouched_and_no_tmp_left() {
-    let dir = unique_dir("atomic");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
 
-    let input = dir.join("in.zso");
-    let output = dir.join("out.iso");
+    let input = dir.path().join("in.zso");
+    let output = dir.path().join("out.iso");
     // `out.iso` pre-exists with sentinel content + `--force`.
     let sentinel = b"DO NOT TRUNCATE ME";
     fs::write(&output, sentinel).unwrap();
@@ -54,20 +44,17 @@ fn on_error_real_output_is_untouched_and_no_tmp_left() {
         sentinel,
         "real output was truncated"
     );
-    assert_no_temp(&dir, "out.iso.tmp");
-
-    fs::remove_dir_all(&dir).unwrap();
+    assert_no_temp(dir.path(), "out.iso.tmp");
 }
 
 /// P1 #5: on success, output is written via a unique sibling temp + rename,
 /// no temp remains, and nothing is created in `/tmp`.
 #[test]
 fn on_success_atomic_rename_no_tmp_left() {
-    let dir = unique_dir("atomic-ok");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
 
-    let input = dir.join("in.iso");
-    let output = dir.join("out.zso");
+    let input = dir.path().join("in.iso");
+    let output = dir.path().join("out.zso");
     fs::write(&input, vec![0u8; 8 * 1024 * 1024]).unwrap();
 
     let status = Command::new(ziso())
@@ -82,12 +69,10 @@ fn on_success_atomic_rename_no_tmp_left() {
     assert!(status.status.success());
 
     assert!(output.exists());
-    assert_no_temp(&dir, "out.zso.tmp");
+    assert_no_temp(dir.path(), "out.zso.tmp");
     assert_eq!(
         output.parent().unwrap(),
-        dir,
+        dir.path(),
         "temp must be sibling, not /tmp"
     );
-
-    fs::remove_dir_all(&dir).unwrap();
 }

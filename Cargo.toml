@@ -22,6 +22,7 @@ anyhow = "1.0.105"
 
 [dev-dependencies]
 criterion = "0.8.2"
+tempfile = "3.27"
 
 [[bench]]
 name = "compress_bench"

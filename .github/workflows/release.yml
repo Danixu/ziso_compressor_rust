@@ -7,8 +7,34 @@ on:
       - "v*"
 
 jobs:
+  verify:
+    name: Test gate before publishing
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked
+
+      - name: cargo build
+        run: cargo build --locked --release
+
   release:
     name: Build and Release
+    needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -51,7 +77,14 @@ jobs:
 
       - name: Build release
         run: |
-          cargo build --release --target ${{ matrix.target }}
+          cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          BIN="target/${{ matrix.target }}/release/ziso${{ matrix.ext }}"
+          "$BIN" --version
+          "$BIN" --help > /dev/null
 
       - name: Package binary (Unix)
         if: matrix.os != 'windows-latest'
@@ -73,7 +106,7 @@ jobs:
 
   create-release:
     name: Create Release
-    needs: release
+    needs: [verify, release]
     runs-on: ubuntu-latest
     permissions:
       contents: write

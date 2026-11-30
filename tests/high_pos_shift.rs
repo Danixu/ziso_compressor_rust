@@ -1,17 +1,9 @@
 use std::fs;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::TempDir;
 
 fn ziso() -> &'static str {
     env!("CARGO_BIN_EXE_ziso")
-}
-
-fn unique_dir(name: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("ziso-{}-{}-{}", name, std::process::id(), nanos))
 }
 
 /// An 18-byte LZ4 block that expands to 2048 zero bytes. The compressor pads
@@ -61,11 +53,10 @@ fn synthetic_zso() -> Vec<u8> {
 
 #[test]
 fn decompresses_file_with_alignment_gap_before_data() {
-    let dir = unique_dir("high-pos-shift");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
 
-    let compressed = dir.join("input.zso");
-    let output = dir.join("output.iso");
+    let compressed = dir.path().join("input.zso");
+    let output = dir.path().join("output.iso");
 
     let zso = synthetic_zso();
     // The index ends at 36 and the data starts at 40: there are 4 padding bytes.
@@ -87,6 +78,4 @@ fn decompresses_file_with_alignment_gap_before_data() {
     let data = fs::read(&output).unwrap();
     assert_eq!(data.len(), 4096);
     assert!(data.iter().all(|&b| b == 0));
-
-    fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,18 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::TempDir;
 
 fn ziso() -> &'static str {
     env!("CARGO_BIN_EXE_ziso")
-}
-
-fn unique_dir(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("ziso-{}-{}-{}", name, std::process::id(), nanos))
 }
 
 const UNCOMPRESSED_FLAG: u32 = 0x8000_0000;
@@ -72,57 +63,61 @@ fn assert_rejected(bytes: &[u8], dir: &std::path::Path, needle: &str) {
 
 #[test]
 fn header_validation() {
-    let dir = unique_dir("zso-header");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
 
     // sanity: valid baseline roundtrips
-    let ok = run_on(&valid_zso(), &dir);
+    let ok = run_on(&valid_zso(), dir.path());
     assert!(ok.status.success(), "baseline should work");
-    assert_eq!(fs::read(dir.join("out.iso")).unwrap(), vec![0u8; 2048]);
+    assert_eq!(
+        fs::read(dir.path().join("out.iso")).unwrap(),
+        vec![0u8; 2048]
+    );
 
     // header_size != 24
     let mut m = valid_zso();
     m[4..8].copy_from_slice(&25u32.to_le_bytes());
-    assert_rejected(&m, &dir, "header size");
+    assert_rejected(&m, dir.path(), "header size");
 
     // version != 1
     let mut m = valid_zso();
     m[20] = 2;
-    assert_rejected(&m, &dir, "version");
+    assert_rejected(&m, dir.path(), "version");
 
     // block_size == 0 (would be a division by zero)
     let mut m = valid_zso();
     m[16..20].copy_from_slice(&0u32.to_le_bytes());
-    assert_rejected(&m, &dir, "block size");
+    assert_rejected(&m, dir.path(), "block size");
 
     // an untrusted u32 block_size must be rejected before allocating buffers
     let mut m = valid_zso();
     m[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert_rejected(&m, &dir, "block size");
+    assert_rejected(&m, dir.path(), "block size");
 
     // pos_shift > 4 (invalid shift / alignment)
     let mut m = valid_zso();
     m[21] = 5;
-    assert_rejected(&m, &dir, "position shift");
+    assert_rejected(&m, dir.path(), "position shift");
 
     // huge original_size cannot trigger a huge index allocation
     let mut m = valid_zso();
     m[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert_rejected(&m, &dir, "index");
+    assert_rejected(&m, dir.path(), "index");
 
     // non-monotonic index table
     let mut m = valid_zso();
     m[28..32].copy_from_slice(&0u32.to_le_bytes()); // index[1] < index[0]
-    assert_rejected(&m, &dir, "monotonic");
+    assert_rejected(&m, dir.path(), "monotonic");
 
     // stored size larger than block_size + alignment
     let mut m = valid_zso();
     m[28..32].copy_from_slice(&(32u32 + 4096).to_le_bytes());
-    assert_rejected(&m, &dir, "exceeds block_size");
+    assert_rejected(&m, dir.path(), "exceeds block_size");
 
     // index claims a block that is not present in the file (truncated data)
     let m = valid_zso();
-    assert_rejected(&m[..(32 + 1024)], &dir, "does not match the expected size");
-
-    fs::remove_dir_all(&dir).unwrap();
+    assert_rejected(
+        &m[..(32 + 1024)],
+        dir.path(),
+        "does not match the expected size",
+    );
 }

@@ -1,27 +1,18 @@
 use std::fs;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::TempDir;
 
 fn ziso() -> &'static str {
     env!("CARGO_BIN_EXE_ziso")
 }
 
-fn unique_dir(name: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("ziso-{}-{}-{}", name, std::process::id(), nanos))
-}
-
 #[test]
 fn hdl_fix_pads_at_end_without_corrupting_data() {
-    let dir = unique_dir("hdl-fix");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
 
-    let input = dir.join("input.iso");
-    let compressed = dir.join("output.zso");
-    let output = dir.join("output.iso");
+    let input = dir.path().join("input.iso");
+    let compressed = dir.path().join("output.zso");
+    let output = dir.path().join("output.iso");
 
     // Compressible but non-zero data: the old bug overwrote the beginning of the
     // data with zeroes, so a roundtrip comparison catches the corruption.
@@ -58,6 +49,4 @@ fn hdl_fix_pads_at_end_without_corrupting_data() {
         data,
         "HDL fix output does not roundtrip"
     );
-
-    fs::remove_dir_all(&dir).unwrap();
 }

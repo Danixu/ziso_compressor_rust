@@ -1,18 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::TempDir;
 
 fn ziso() -> &'static str {
     env!("CARGO_BIN_EXE_ziso")
-}
-
-fn unique_dir(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("ziso-{}-{}-{}", name, std::process::id(), nanos))
 }
 
 /// An output failure must not be silently ignored or reported as success.
@@ -20,13 +11,12 @@ fn unique_dir(name: &str) -> PathBuf {
 /// exercises temp cleanup on the publish path (no device node is touched).
 #[test]
 fn output_failure_is_reported_not_silently_ignored() {
-    let dir = unique_dir("writer-error");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
 
-    let input = dir.join("in.iso");
+    let input = dir.path().join("in.iso");
     fs::write(&input, vec![0u8; 1024 * 1024]).unwrap();
 
-    let output = dir.join("blocked.zso");
+    let output = dir.path().join("blocked.zso");
     fs::create_dir(&output).unwrap();
 
     let result = Command::new(ziso())
@@ -48,7 +38,7 @@ fn output_failure_is_reported_not_silently_ignored() {
         output.is_dir(),
         "the blocking output must be left untouched"
     );
-    let leftovers: Vec<String> = fs::read_dir(&dir)
+    let leftovers: Vec<String> = fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("blocked.zso.tmp"))
@@ -64,6 +54,4 @@ fn output_failure_is_reported_not_silently_ignored() {
         !combined.contains("compressed success") && !combined.contains("decompressed success"),
         "printed success despite output error: {combined}"
     );
-
-    fs::remove_dir_all(&dir).unwrap();
 }

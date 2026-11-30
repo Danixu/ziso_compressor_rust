@@ -1,19 +1,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::TempDir;
 
 fn ziso() -> &'static str {
     env!("CARGO_BIN_EXE_ziso")
-}
-
-fn unique_dir(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("ziso-{}-{}-{}", name, std::process::id(), nanos))
 }
 
 /// Deterministic high-entropy bytes (splitmix64); incompressible.
@@ -44,12 +35,11 @@ fn raw_last_block_padding_does_not_extend_output() {
     const ORIGINAL_SIZE: u64 = 2_147_484_583; // > 2 GiB
     const BLOCK_SIZE: u64 = 2048;
 
-    let dir = unique_dir("raw-block-padding");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
 
-    let input = dir.join("input.iso");
-    let compressed = dir.join("output.zso");
-    let output = dir.join("output.iso");
+    let input = dir.path().join("input.iso");
+    let compressed = dir.path().join("output.zso");
+    let output = dir.path().join("output.iso");
 
     let blocks = ORIGINAL_SIZE.div_ceil(BLOCK_SIZE);
     let last_block_size = (ORIGINAL_SIZE - (blocks - 1) * BLOCK_SIZE) as usize; // 935
@@ -115,6 +105,4 @@ fn raw_last_block_padding_does_not_extend_output() {
     out.seek(SeekFrom::Start(ORIGINAL_SIZE)).unwrap();
     let mut nothing = [0u8; 1];
     assert_eq!(out.read(&mut nothing).unwrap(), 0);
-
-    fs::remove_dir_all(&dir).unwrap();
 }

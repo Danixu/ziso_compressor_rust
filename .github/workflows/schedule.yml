@@ -1,0 +1,25 @@
+---
+name: Scheduled big roundtrip
+
+on:
+  schedule:
+    # Weekly, outside business hours UTC.
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+
+jobs:
+  big-roundtrip:
+    name: "over 2 GB raw last block (ignored by default)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run the >2 GB ignored test
+        run: cargo test --locked --release --test raw_block_padding -- --ignored --nocapture

@@ -5,26 +5,14 @@
 mod unix {
     use std::fs::{self, File};
     use std::os::unix::fs::symlink;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::Command;
     use std::thread;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
+    use tempfile::TempDir;
 
     fn ziso() -> &'static str {
         env!("CARGO_BIN_EXE_ziso")
-    }
-
-    fn unique_dir(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "ziso-temp-{}-{}-{}",
-            name,
-            std::process::id(),
-            nanos
-        ))
     }
 
     fn assert_no_temp(dir: &Path, prefix: &str) {
@@ -55,15 +43,14 @@ mod unix {
 
     #[test]
     fn check_ignores_hardlinked_predictable_temp() {
-        let dir = unique_dir("check-hardlink");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::with_prefix("ziso-temp-").unwrap();
 
-        let input = dir.join("in.zso");
+        let input = dir.path().join("in.zso");
         let bytes = valid_zso();
         fs::write(&input, &bytes).unwrap();
 
         // `--check` used to truncate this hardlink, leaving the input at 0 bytes.
-        let planted = dir.join("in.zso.tmp");
+        let planted = dir.path().join("in.zso.tmp");
         fs::hard_link(&input, &planted).unwrap();
 
         let out = Command::new(ziso())
@@ -73,23 +60,20 @@ mod unix {
         assert!(out.status.success(), "valid ZSO should pass --check");
         assert_eq!(fs::read(&input).unwrap(), bytes, "input was truncated");
         assert!(planted.exists(), "the planted hardlink must be untouched");
-        assert_no_temp(&dir, "in.zso.tmp.");
-
-        fs::remove_dir_all(&dir).unwrap();
+        assert_no_temp(dir.path(), "in.zso.tmp.");
     }
 
     #[test]
     fn symlinked_predictable_output_temp_is_not_followed() {
-        let dir = unique_dir("output-symlink");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::with_prefix("ziso-temp-").unwrap();
 
-        let input = dir.join("in.iso");
+        let input = dir.path().join("in.iso");
         fs::write(&input, vec![0x5a; 8192]).unwrap();
-        let victim = dir.join("victim.txt");
+        let victim = dir.path().join("victim.txt");
         fs::write(&victim, b"IMPORTANT").unwrap();
 
-        let output = dir.join("out.zso");
-        let planted = dir.join("out.zso.tmp");
+        let output = dir.path().join("out.zso");
+        let planted = dir.path().join("out.zso.tmp");
         symlink(&victim, &planted).unwrap();
 
         let out = Command::new(ziso())
@@ -115,22 +99,19 @@ mod unix {
             "symlink was removed"
         );
         assert!(output.exists(), "real output was not published");
-        assert_no_temp(&dir, "out.zso.tmp.");
-
-        fs::remove_dir_all(&dir).unwrap();
+        assert_no_temp(dir.path(), "out.zso.tmp.");
     }
 
     #[test]
     fn symlinked_real_output_is_replaced_not_followed() {
-        let dir = unique_dir("real-output-symlink");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::with_prefix("ziso-temp-").unwrap();
 
-        let input = dir.join("in.iso");
+        let input = dir.path().join("in.iso");
         fs::write(&input, vec![0x33; 4096]).unwrap();
-        let victim = dir.join("victim.txt");
+        let victim = dir.path().join("victim.txt");
         fs::write(&victim, b"IMPORTANT").unwrap();
 
-        let output = dir.join("out.zso");
+        let output = dir.path().join("out.zso");
         symlink(&victim, &output).unwrap();
 
         let out = Command::new(ziso())
@@ -152,18 +133,15 @@ mod unix {
         );
         assert!(output.is_file(), "rename should replace the symlink itself");
         assert_eq!(&fs::read(&output).unwrap()[..4], b"ZISO");
-        assert_no_temp(&dir, "out.zso.tmp.");
-
-        fs::remove_dir_all(&dir).unwrap();
+        assert_no_temp(dir.path(), "out.zso.tmp.");
     }
 
     /// P1 #7: the `sigaction` handler must unlink the unique temp and exit 130.
     #[test]
     fn sigint_removes_temp_and_does_not_publish() {
-        let dir = unique_dir("sigint");
-        fs::create_dir_all(&dir).unwrap();
-        let input = dir.join("in.iso");
-        let output = dir.join("out.zso");
+        let dir = TempDir::with_prefix("ziso-temp-").unwrap();
+        let input = dir.path().join("in.iso");
+        let output = dir.path().join("out.zso");
         // Sparse file: cheap to create, but large enough to keep the compressor
         // alive while the test sends SIGINT.
         File::create(&input)
@@ -184,7 +162,7 @@ mod unix {
 
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let created = fs::read_dir(&dir)
+            let created = fs::read_dir(dir.path())
                 .unwrap()
                 .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
                 .any(|name| name.starts_with("out.zso.tmp."));
@@ -217,18 +195,15 @@ mod unix {
         };
         assert_eq!(status.code(), Some(130), "unexpected exit status: {status}");
         assert!(!output.exists(), "a partial output was published");
-        assert_no_temp(&dir, "out.zso.tmp.");
-
-        fs::remove_dir_all(&dir).unwrap();
+        assert_no_temp(dir.path(), "out.zso.tmp.");
     }
 
     #[test]
     fn verify_leaves_no_scratch_files() {
-        let dir = unique_dir("verify-clean");
-        fs::create_dir_all(&dir).unwrap();
-        let input = dir.join("in.iso");
+        let dir = TempDir::with_prefix("ziso-temp-").unwrap();
+        let input = dir.path().join("in.iso");
         fs::write(&input, vec![0x77; 16 * 1024]).unwrap();
-        let output = dir.join("out.zso");
+        let output = dir.path().join("out.zso");
 
         let out = Command::new(ziso())
             .args([
@@ -243,8 +218,6 @@ mod unix {
             .unwrap();
         assert!(out.status.success(), "verify should succeed: {out:?}");
         assert!(output.exists());
-        assert_no_temp(&dir, "out.zso.tmp.");
-
-        fs::remove_dir_all(&dir).unwrap();
+        assert_no_temp(dir.path(), "out.zso.tmp.");
     }
 }
