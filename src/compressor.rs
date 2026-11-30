@@ -34,6 +34,10 @@ fn index_entry(position: u64, pos_shift: u8, uncompressed: bool) -> Option<u32> 
     )
 }
 
+fn padding_to_alignment(size: usize, alignment: usize) -> usize {
+    (alignment - (size % alignment)) % alignment
+}
+
 /// Smallest `pos_shift` able to represent every *output* offset in the index.
 /// The header, the index table and per-block alignment make the `.zso` larger
 /// than the input; deriving the shift from the input alone can set bit 31 on
@@ -296,27 +300,38 @@ pub fn compressor(
                                 };
 
                                 match res {
-                                    // Ok(size) the block was compressed successfully.
-                                    // And their size is less than the original.
-                                    Ok(comp_size) if comp_size < raw_block.len() => {
-                                        // Extend the message block data with the buffer data
-                                        trace!("Compressed from {} to {} bytes", raw_block.len(), comp_size);
-                                        out_message
-                                            .data
-                                            .extend_from_slice(&comp_buffer[..comp_size]);
-                                        // Setting the block as compressed and storing the final size.
-                                        out_message.compressed[i] = true;
-                                        out_message.blocksize[i] = comp_size as u32;
-                                    }
-
-                                    // - Ok(>raw_block): The size is the same or bigger, and doesn't worth to compress.
                                     Ok(comp_size) => {
-                                        // Use the original data and set the size to the original one
-                                        trace!("Data was not compressed because the size {} is bigger than the original ({})", comp_size, raw_block.len());
-                                        out_message.data.extend_from_slice(raw_block);
-                                        // Setting the block as non compressed and storing the real size.
-                                        out_message.compressed[i] = false;
-                                        out_message.blocksize[i] = raw_block.len() as u32;
+                                        // Compare the bytes actually written, including alignment
+                                        // padding, and require the configured minimum saving.
+                                        let raw_len = raw_block.len();
+                                        let raw_stored_size = raw_len + padding_to_alignment(raw_len, alignment);
+                                        let comp_stored_size =
+                                            comp_size + padding_to_alignment(comp_size, alignment);
+                                        let worth_compressing = config
+                                            .min_savings
+                                            .is_met(raw_stored_size, comp_stored_size);
+
+                                        if worth_compressing {
+                                            // Extend the message block data with the buffer data
+                                            trace!("Compressed from {} to {} bytes", raw_len, comp_size);
+                                            out_message
+                                                .data
+                                                .extend_from_slice(&comp_buffer[..comp_size]);
+                                            // Setting the block as compressed and storing the final size.
+                                            out_message.compressed[i] = true;
+                                            out_message.blocksize[i] = comp_size as u32;
+                                        } else {
+                                            // Use the original data and set the size to the original one
+                                            trace!(
+                                                "Data was not compressed because stored size {} does not meet minimum savings vs original {}",
+                                                comp_stored_size,
+                                                raw_stored_size
+                                            );
+                                            out_message.data.extend_from_slice(raw_block);
+                                            // Setting the block as non compressed and storing the real size.
+                                            out_message.compressed[i] = false;
+                                            out_message.blocksize[i] = raw_len as u32;
+                                        }
                                     }
 
                                     Err(reason) => {

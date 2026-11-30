@@ -16,6 +16,37 @@ pub fn is_valid_block_size(size: u32) -> bool {
     (MIN_BLOCK_SIZE..=MAX_BLOCK_SIZE).contains(&size) && size.is_power_of_two()
 }
 
+/// Minimum saving required to store a block as LZ4 instead of raw.
+///
+/// `original_size` and `stored_size` are the sizes actually written, including
+/// alignment padding. A block is compressed only if it is strictly smaller and
+/// the saving meets the selected threshold.
+#[derive(Clone, Copy, Debug)]
+pub enum MinSavings {
+    Bytes(u64),
+    Percent(f64),
+}
+
+impl MinSavings {
+    pub fn is_met(&self, original_size: usize, stored_size: usize) -> bool {
+        if stored_size >= original_size {
+            return false;
+        }
+
+        let saved = original_size - stored_size;
+        match self {
+            Self::Bytes(required) => (saved as u64) >= *required,
+            Self::Percent(percent) => {
+                if *percent <= 0.0 {
+                    true
+                } else {
+                    (saved as f64) >= (original_size as f64) * *percent / 100.0
+                }
+            }
+        }
+    }
+}
+
 /// Maps LZ4 compression level (1-12) to LZ4 *acceleration* `1..=LZ4_MAX_ACCELERATION`.
 ///
 /// Level 1 -> max acceleration, level 12 -> min acceleration. **Never 0**: LZ4
@@ -53,6 +84,19 @@ pub struct OutputChunk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn min_savings_requires_smaller_output_and_threshold() {
+        assert!(MinSavings::Bytes(1).is_met(2048, 2047));
+        assert!(!MinSavings::Bytes(1).is_met(2048, 2048));
+        assert!(!MinSavings::Bytes(1).is_met(2048, 2049));
+        assert!(MinSavings::Bytes(100).is_met(2048, 1948));
+        assert!(!MinSavings::Bytes(100).is_met(2048, 1949));
+        assert!(MinSavings::Percent(1.0).is_met(100, 99));
+        assert!(!MinSavings::Percent(1.0).is_met(100, 99 + 1));
+        assert!(MinSavings::Percent(0.0).is_met(2048, 2047));
+        assert!(!MinSavings::Percent(0.0).is_met(2048, 2048));
+    }
 
     /// `--nohc` acceleration is always `>= 1`, never 0, `<= LZ4_MAX_ACCELERATION`.
     #[test]

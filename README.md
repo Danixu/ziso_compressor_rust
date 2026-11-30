@@ -116,6 +116,13 @@ ziso [OPTIONS] <INPUT> [OUTPUT]
   - Valid values: powers of two from `2048` to `131072`.
   - Recommended: `2048` for OPL/HDL compatibility.
 
+- `--min-savings-bytes <N>`
+  - Store a block as LZ4 only if it saves at least `N` bytes compared with storing it raw, including alignment padding; otherwise store it raw.
+  - `N` must be smaller than `--block-size`. Default: `1`. Mutually exclusive with `--min-savings-percent`.
+- `--min-savings-percent <PCT>`
+  - Store a block as LZ4 only if it saves at least `PCT` percent of the block's original size; otherwise store it raw.
+  - `PCT` must be at least `0` and less than `100`. Mutually exclusive with `--min-savings-bytes`.
+
 - `--hdl-fix`
   - Apply HDL fix alignment to avoid a bug in `hdl_dump`.
 
@@ -200,6 +207,14 @@ The workflow packages each binary as a ZIP file and creates a GitHub release wit
 Apache License 2.0
 
 ## Changelog
+
+### 1.0.3
+
+- **Version:** bumped package version to `1.0.3`; no output format changes.
+- **Progress:** live progress now includes elapsed time, and successful compression/decompression prints a final summary with elapsed time, processed-block count and compression ratio. `--quiet` still suppresses progress output.
+- **Success log:** compression now says `File compressed successfully!` and decompression says `File decompressed successfully!`; the two messages are no longer reversed.
+- **Compression threshold:** added mutually exclusive `--min-savings-bytes` (default `1`, must be `< --block-size`) and `--min-savings-percent` (must be `< 100`); a block is stored raw unless its actual padded LZ4 size saves at least the requested amount. Startup logging reports the selected threshold and unit.
+- **Startup logging:** operation, forced/automatic mode, source/destination, force, block size, threads, queue size, verify, quiet and HDL settings are reported; compression also reports minimum savings, level and LZ4HC/acceleration; `--check` reports its effective operation and queue/thread settings.
 
 ### 1.0.2
 

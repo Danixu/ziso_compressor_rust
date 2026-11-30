@@ -61,6 +61,57 @@ fn quiet_suppresses_output_but_still_compresses() {
 }
 
 #[test]
+fn success_message_matches_operation() {
+    let dir = TempDir::with_prefix("ziso-test-").unwrap();
+    let input = dir.path().join("in.iso");
+    let zso = dir.path().join("out.zso");
+    let restored = dir.path().join("restored.iso");
+    std::fs::write(&input, input_bytes(4096)).unwrap();
+
+    let compress = ziso_cmd()
+        .args([
+            input.to_str().unwrap(),
+            zso.to_str().unwrap(),
+            "--force",
+            "--threads",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(compress.status.success(), "compression failed");
+    let compress_log = String::from_utf8_lossy(&compress.stderr);
+    assert!(
+        compress_log.contains("File compressed successfully!"),
+        "wrong compression success message: {compress_log}"
+    );
+    assert!(
+        !compress_log.contains("File decompressed successfully!"),
+        "compression reported decompression: {compress_log}"
+    );
+
+    let decompress = ziso_cmd()
+        .args([
+            zso.to_str().unwrap(),
+            restored.to_str().unwrap(),
+            "--force",
+            "--threads",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(decompress.status.success(), "decompression failed");
+    let decompress_log = String::from_utf8_lossy(&decompress.stderr);
+    assert!(
+        decompress_log.contains("File decompressed successfully!"),
+        "wrong decompression success message: {decompress_log}"
+    );
+    assert!(
+        !decompress_log.contains("File compressed successfully!"),
+        "decompression reported compression: {decompress_log}"
+    );
+}
+
+#[test]
 fn check_validates_zso_without_extracting() {
     let dir = TempDir::with_prefix("ziso-test-").unwrap();
     let input = dir.path().join("in.iso");

@@ -95,6 +95,11 @@ fn run(args: Args) -> anyhow::Result<()> {
     // throwaway temp file on the same filesystem, then remove it. No real
     // output is produced; success means the ZSO parsed + all blocks decoded.
     if args.check {
+        info!("Operation: check");
+        info!("Source: {:?}", input_filename);
+        info!("Number of threads: {}", args.threads);
+        info!("Queue size: {}", args.queue_size);
+        info!("Quiet: {}", args.quiet);
         if !auto_compressed {
             return Err(anyhow::anyhow!("--check requires a ZSO (`.zso`) input"));
         }
@@ -153,6 +158,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         displayed_block_size,
     );
 
+    // Validate compression options before creating any temporary output.
+    let compress_config = CompressConfig::from_args(&args)?;
+
     // Atomic output: write to a unique sibling temp (same filesystem as
     // `output`, never `/tmp`), then `sync_all` + `rename`. The real output is
     // never truncated; on any failure the temp is removed. Nothing crosses
@@ -172,7 +180,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     let work_result = if compressed {
         decompressor(DecompressConfig::from_args(&args), input_file, output_file)
     } else {
-        compressor(CompressConfig::from_args(&args), input_file, output_file)
+        compressor(compress_config, input_file, output_file)
     };
     let result = (|| -> anyhow::Result<()> {
         work_result?;
@@ -188,9 +196,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         info!(
             "File {} successfully!",
             if compressed {
-                "compressed"
-            } else {
                 "decompressed"
+            } else {
+                "compressed"
             }
         );
     }
@@ -235,7 +243,7 @@ fn verify_roundtrip(
                 .map_err(|e| anyhow::Error::msg(format!("Cannot open {:?}: {}", produced, e)))?;
             let recompressed_file = create_temp_file(&recompressed)?;
             created.push(recompressed.clone());
-            compressor(CompressConfig::from_args(args), iso, recompressed_file)?;
+            compressor(CompressConfig::from_args(args)?, iso, recompressed_file)?;
 
             let zso = File::open(&recompressed).map_err(|e| {
                 anyhow::Error::msg(format!("Cannot open {:?}: {}", recompressed, e))
@@ -552,14 +560,41 @@ fn print_operation_info(
     compressed: bool,
     block_size: u32,
 ) {
+    info!(
+        "Operation: {}",
+        if compressed {
+            "decompression"
+        } else {
+            "compression"
+        }
+    );
+    info!(
+        "Forced mode: {}",
+        match (args.compress, args.decompress) {
+            (true, false) => "compression",
+            (false, true) => "decompression",
+            _ => "automatic",
+        }
+    );
     info!("Source: {:?}", input);
     info!("Destination: {:?}", output);
     info!("Force overwrite: {}", args.force);
     info!("Block size: {} bytes", block_size);
     info!("Number of threads: {}", args.threads);
+    info!("Queue size: {}", args.queue_size);
+    info!("Verify: {}", args.verify);
+    info!("Quiet: {}", args.quiet);
     info!("HDL fix: {}", args.hdl_fix);
 
     if !compressed {
+        if let Some(bytes) = args.min_savings_bytes {
+            info!("Minimum compression savings: {} bytes", bytes);
+        } else if let Some(percent) = args.min_savings_percent {
+            info!("Minimum compression savings: {}%", percent);
+        } else {
+            info!("Minimum compression savings: 1 byte");
+        }
+
         info!("Compression level: {}", args.level);
         if args.disable_hc {
             info!("LZ4 HC compression: Disabled");

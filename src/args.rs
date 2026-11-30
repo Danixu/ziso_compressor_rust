@@ -35,6 +35,17 @@ pub struct Args {
     #[arg(long, default_value_t = 2048, value_parser = parse_block_size)]
     pub block_size: u32,
 
+    /// Minimum saving in bytes for a block to be stored as LZ4 instead of raw (default 1).
+    /// Must be smaller than `--block-size`. Mutually exclusive with `--min-savings-percent`.
+    #[arg(long, value_parser = parse_min_savings_bytes, conflicts_with = "min_savings_percent")]
+    pub min_savings_bytes: Option<u64>,
+
+    /// Minimum saving as a percentage of the original block size for a block to be stored as LZ4
+    /// instead of raw. Must be at least 0 and less than 100. Mutually exclusive with
+    /// `--min-savings-bytes`.
+    #[arg(long, value_parser = parse_min_savings_percent, conflicts_with = "min_savings_bytes")]
+    pub min_savings_percent: Option<f64>,
+
     /// Quiet: only errors (suppress info/progress).
     #[arg(short = 'q', long, default_value_t = false)]
     pub quiet: bool,
@@ -79,6 +90,24 @@ fn parse_block_size(value: &str) -> Result<u32, String> {
     }
 
     Ok(size)
+}
+
+/// Clap value parser: `--min-savings-bytes` must be a non-negative integer.
+fn parse_min_savings_bytes(value: &str) -> Result<u64, String> {
+    value
+        .parse()
+        .map_err(|_| format!("'{value}' is not a valid byte count"))
+}
+
+/// Clap value parser: `--min-savings-percent` must be a finite percentage in `0..100`.
+fn parse_min_savings_percent(value: &str) -> Result<f64, String> {
+    let percent: f64 = value
+        .parse()
+        .map_err(|_| format!("'{value}' is not a valid percentage"))?;
+    if !percent.is_finite() || !(0.0..100.0).contains(&percent) {
+        return Err("minimum savings percentage must be at least 0 and less than 100".to_string());
+    }
+    Ok(percent)
 }
 
 /// Clap value parser: `--queue-size` must be `>= 1`.

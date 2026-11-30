@@ -60,7 +60,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
   - **Done**: `drop(shared_rx_in)`, crossbeam MPMC, no `Mutex<Receiver>`.
 
 - [x] **Reporter thread** — `src/progress.rs`
-  - **Done**: shared `Progress`/`ProgressGuard`, `total.max(1)`, final 100% only on success, `Drop` stops/joins, `--quiet` suppresses stdout. `indicatif` not added.
+  - **Done**: shared `Progress`/`ProgressGuard`, `total.max(1)`, live elapsed time, final summary (elapsed time, blocks, ratio) only on success, `Drop` stops/joins, `--quiet` suppresses stdout. `indicatif` not added.
 
 - [x] **`let _ = output_file.write_all(&header)`** — `src/compressor.rs`
   - **Done**: propagated (also removed a double `anyhow::Error::msg` wrapper).
@@ -88,6 +88,9 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 
 - [x] **Validate `--block-size`** — `src/args.rs`
   - **Done**: `parse_block_size`, `2048..=131072`, power of two, default 2048. `tests/block_size.rs` rejects non-powers such as `6144` that PCSX2 rejects.
+
+- [x] **Minimum compression savings** — `src/args.rs`, `src/types.rs`, `src/compressor.rs`
+  - **Done**: mutually exclusive `--min-savings-bytes` (default `1`, `< --block-size`) and `--min-savings-percent` (`< 100`); raw fallback unless actual padded LZ4 output meets the requested saving; startup log reports the selected threshold/unit. `tests/min_savings.rs`.
 
 ---
 
