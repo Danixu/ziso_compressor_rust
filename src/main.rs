@@ -95,6 +95,11 @@ fn run(args: Args) -> anyhow::Result<()> {
     // throwaway temp file on the same filesystem, then remove it. No real
     // output is produced; success means the ZSO parsed + all blocks decoded.
     if args.check {
+        info!("Operation: check");
+        info!("Source: {:?}", input_filename);
+        info!("Number of threads: {}", args.threads);
+        info!("Queue size: {}", args.queue_size);
+        info!("Quiet: {}", args.quiet);
         if !auto_compressed {
             return Err(anyhow::anyhow!("--check requires a ZSO (`.zso`) input"));
         }
@@ -555,11 +560,30 @@ fn print_operation_info(
     compressed: bool,
     block_size: u32,
 ) {
+    info!(
+        "Operation: {}",
+        if compressed {
+            "decompression"
+        } else {
+            "compression"
+        }
+    );
+    info!(
+        "Forced mode: {}",
+        match (args.compress, args.decompress) {
+            (true, false) => "compression",
+            (false, true) => "decompression",
+            _ => "automatic",
+        }
+    );
     info!("Source: {:?}", input);
     info!("Destination: {:?}", output);
     info!("Force overwrite: {}", args.force);
     info!("Block size: {} bytes", block_size);
     info!("Number of threads: {}", args.threads);
+    info!("Queue size: {}", args.queue_size);
+    info!("Verify: {}", args.verify);
+    info!("Quiet: {}", args.quiet);
     info!("HDL fix: {}", args.hdl_fix);
 
     if !compressed {
