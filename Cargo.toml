@@ -27,6 +27,11 @@ anyhow = "1.0"
 criterion = "0.8"
 tempfile = "3.27"
 
+# LZ4HC's C code calls malloc() for its ~64 KiB per-block work buffer; on musl
+# that means mmap/munmap per block. Override C malloc too, not just Rust's alloc.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", features = ["override"] }
+
 [[bench]]
 name = "compress_bench"
 harness = false

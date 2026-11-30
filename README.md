@@ -23,25 +23,28 @@ Download the latest binaries for your platform from the [GitHub releases page](h
 
 ### ⚠️ Note on MUSL vs glibc builds
 
-The MUSL build is statically linked and more portable, but it is **not** equally fast in every mode. Re-tested on 2026-11-30 with the current 1.0.1 code on an i7-1355U (both targets built locally with `lto="thin"`, `codegen-units=1`, `strip=true`, final runs pinned to the same P-cores with `taskset` to avoid P/E-core bias):
+The MUSL build is statically linked and more portable. Re-tested on 2026-11-30 with the current 1.0.1 code on an i7-1355U (both targets built locally with `lto="thin"`, `codegen-units=1`, `strip=true`; the 256 MiB/12-thread and 4 GiB runs were pinned to the same P-cores with `taskset`). The unpatched MUSL figures are kept to show the regression that was found and fixed:
 
-| Workload (64 MiB random, 4 threads unless noted) | glibc | MUSL |
-|---|---:|---:|
-| `--nohc -l 1` (LZ4 fast path) | 108–113 ms | 107–111 ms |
-| HC level 9 | 208–213 ms | 208–212 ms |
-| HC level 12 (default), 1 thread | 308–313 ms | 507–510 ms |
-| HC level 12 (default), 4 threads | 209–310 ms | 508–607 ms |
-| Decompression | 115 ms | 113 ms |
+| Workload | glibc | MUSL (before) | MUSL + mimalloc |
+|---|---:|---:|---:|
+| `--nohc -l 1` (LZ4 fast path), 64 MiB / 4 threads | 108–113 ms | 107–111 ms | — |
+| HC level 9, 64 MiB / 4 threads | 208–213 ms | 208–212 ms | — |
+| HC level 12 (default), 64 MiB / 4 threads | 209–310 ms | 508–607 ms | — |
+| HC level 12 (default), 256 MiB / 12 threads | 0.70 s | 4.50 s | 0.82 s |
+| HC level 12 (default), 4 GiB / 12 threads | 8.33 s | 53.7 s | 7.65 s |
+| Decompression, 64 MiB | 115 ms | 113 ms | — |
 
 `cargo bench --bench compress_bench` (8 MiB, `--nohc`) gave glibc `106.20–107.36 ms` vs MUSL `104.17–104.42 ms` in two runs each: MUSL is ~2% faster there. That bench only covers the fast LZ4 path, so it does **not** predict HC level 12.
 
-**Why level 12 regresses on MUSL.** LZ4HC levels ≥ 10 use the optimal parser (`LZ4HC_compress_optimal`), which calls `memcpy` for many short copies. The generated machine code for `lz4hc.c` is identical in both targets (`.text` compared byte by byte), but a `memcpy` call costs ~9.7 ns on musl vs ~0.8–3.5 ns on glibc for 8–256 byte copies (microbenchmark with a volatile length). Linking the MUSL-compiled objects against glibc libc reproduces the glibc timings (~835 ms vs ~1190 ms in an isolated LZ4HC probe), so the difference is in libc, not in Rust or the compiler. The earlier **12x** figure was **`cargo build` time** (~80 s MUSL vs ~9 s glibc, not re-measured); it was never a runtime measurement and is not reproduced.
+**Why level 12 regressed on MUSL, and how it is fixed.** The earlier explanation (only musl `memcpy` in the optimal parser) was incomplete. LZ4HC levels ≥ 10 call `LZ4HC_compress_optimal()`, which allocates a ~64 KiB work buffer with C `malloc()` **for every 2 KiB block**. glibc malloc reuses that memory; musl malloc issued a fresh `mmap`/`munmap` pair each time. For 64 MiB (32,768 blocks) `strace -f -c` showed **32,881 `mmap` and 32,876 `munmap` calls** versus glibc's 79 and 58, plus 425,927 vs 65,700 minor page faults and 377% vs 857% CPU utilisation. MUSL builds now enable `mimalloc` with its `override` feature so the C `malloc()` is replaced too: the same 64 MiB run drops to 19 `mmap` and 14 `munmap` calls, 6,558 minor faults, and 4 GiB level-12 compression now takes 7.65 s instead of 53.7 s. A plain Rust `#[global_allocator]` is not enough because the allocation happens inside liblz4's C code. At level ≤ 9 and under `--nohc` this path is not taken, so both builds were already equivalent. The old **12x** figure was **`cargo build` time**, not runtime.
 
-Requires `musl` toolchain (`musl-gcc`/`zig cc`/`rustup target`). `lz4_flex`/`mimalloc` were not needed for either path.
+Requires `musl` toolchain (`musl-gcc`/`zig cc`/`rustup target`). MUSL builds link `mimalloc` with `override`; glibc builds keep the system allocator.
 
 **Recommendation:**
-- Use the **glibc build** for normal workloads: the default HC level 12 is roughly 1.6–2.5x slower on MUSL.
-- Use the **MUSL build** for static portability across distributions, or if you only use `--nohc`, HC level ≤ 9 or decompression (all measured equal or slightly faster).
+- The default HC level 12 is now equally fast in both builds; prefer **glibc** if you do not need a static binary, and **MUSL** for portability across distributions.
+- `--nohc`, HC level ≤ 9 and decompression remain equivalent (MUSL is already ~2% faster on the fast LZ4 path).
+
+
 
 ## Comparison with previous implementation
 
@@ -208,7 +211,7 @@ Bugfix release. No output format changes; previously-valid files are unaffected.
 - **Atomic output and temp safety:** writes go to a unique sibling temp (`create_new`, Unix `O_NOFOLLOW`, mode `0600`) published with `sync_all` + `rename`; hardlinks/symlinks are never truncated or followed, and temps are removed on every failure path.
 - **Robustness and internals:** ZSO header/index validation, writer and thread-spawn errors propagated, all worker threads joined on every exit path, no deadlock or finalization after failed writes, overflow-safe padding, LZ4 padding retries limited to real trailing zeroes, bounded MPMC queues (`--queue-size`), 2 MiB buffered I/O and message buffers reserved with their maximum padding, deterministic Ctrl+C cleanup via `sigaction`; unified `Config`, `Progress`, `anyhow` and typed chunks.
 - **Tests and CI:** deterministic fuzzing now forces `--decompress` on raw and LZ4-compressed inputs with timeouts and output checks; benchmarks assert success and cover decompression; new regressions for corrupt blocks under `--check`, short final blocks, `--block-size` in the header and real out-of-order delivery; RAII temp dirs in every fixture. CI uses `--locked` and MSRV 1.100.1, runs the >2 GB test weekly, and gates tagged releases behind tests plus a binary smoke test.
-- **Build toolchain:** Rust 1.100.1 (latest stable) is now the declared minimum and the CI MSRV job; dependencies are refreshed (`libc` 0.2.191, `clap` 4.6.10, `log` 0.4.35, `env_logger` 0.11.12 and transitive crates), use plain `x.y` requirements (Cargo's default caret semantics) so `cargo update` picks the newest compatible minor/patch release within the declared line, and CI actions are updated (`checkout` v7.0.1, `rust-cache` v2.9.3); no format or CLI changes.
+- **Build toolchain:** Rust 1.100.1 (latest stable) is now the declared minimum and the CI MSRV job; dependencies are refreshed (`libc` 0.2.191, `clap` 4.6.10, `log` 0.4.35, `env_logger` 0.11.12 and transitive crates), use plain `x.y` requirements (Cargo's default caret semantics) so `cargo update` picks the newest compatible minor/patch release within the declared line, and CI actions are updated (`checkout` v7.0.1, `rust-cache` v2.9.3). MUSL builds now enable `mimalloc` with `override` so LZ4HC's per-block C allocation reuses memory instead of doing `mmap`/`munmap` on every 2 KiB block; 4 GiB level-12 compression drops from ~53.7 s to 7.65 s, on par with glibc, with no format or CLI changes.
 
 ### 1.0.0
 

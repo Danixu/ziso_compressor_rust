@@ -112,7 +112,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
 
 - [x] **`BufReader`/`BufWriter` buffers** — `with_capacity(QUEUE_TRANSFER_SIZE, ...)`.
 
-- [x] **MUSL slowness (runtime)** — re-tested with 1.0.1: MUSL ~2% faster on `--nohc`, equal on HC level 9 and decompression, but roughly 1.6–2.5x slower at default HC level 12 (musl `memcpy` in LZ4HC's optimal parser; identical generated code, difference is libc). The old 12x was `cargo build` time. `lz4_flex`/`mimalloc` not required.
+- [x] **MUSL slowness at HC ≥ 10 (runtime)** — the earlier 1.6–2.5x figure was incomplete. Real 4 GiB / 12-thread run: glibc 8.33 s vs MUSL 53.7 s (6.4x); 256 MiB / 12-thread reproduction: 0.70 s vs 4.50 s (6.4x). `strace -f -c` on 64 MiB showed MUSL making 32,881 `mmap` + 32,876 `munmap` calls for 32,768 blocks versus glibc's 79 + 58: LZ4HC's optimal parser allocates ~64 KiB with C `malloc()` per block, and musl malloc maps/unmaps it every time (425,927 vs 65,700 minor faults, 377% vs 857% CPU). **Fixed** by enabling `mimalloc` with the `override` feature only on `target_env = "musl"`: C `malloc()` is replaced too (a plain Rust `#[global_allocator]` was ineffective because the allocation is inside liblz4). After the fix the same 64 MiB run makes 19 `mmap` + 14 `munmap` calls with 6,558 minor faults; 256 MiB / 12 threads takes 0.82 s and 4 GiB / 12 threads 7.65 s. A full 4 GiB `--verify` roundtrip passed. Levels ≤ 9 and `--nohc` were already equivalent (MUSL 0.50 s / 0.30 s on 256 MiB / 12 threads). The old 12x figure was `cargo build` time only.
 
 ---
 

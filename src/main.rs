@@ -14,6 +14,12 @@ mod progress;
 mod types;
 mod utils;
 
+// LZ4HC levels >= 10 allocate a ~64 KiB work buffer per 2 KiB block. musl's
+// malloc would mmap/munmap it every time; mimalloc keeps it on a reusable heap.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use args::Args;
 use clap::Parser;
 use compressor::compressor;
