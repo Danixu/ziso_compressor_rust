@@ -4,7 +4,7 @@ use super::types::{
     INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, OutputChunk, QUEUE_TRANSFER_SIZE,
     is_valid_block_size,
 };
-use super::utils::{padding_calculator, u8_from_disk_to_u32};
+use super::utils::{padding_calculator, read_u32_table};
 use log::{debug, error, info, trace};
 use lzzzz::lz4;
 use std::collections::HashMap;
@@ -15,13 +15,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self};
 use std::time::Duration;
 
+/// Number of trailing zero bytes that may actually be alignment padding.
+/// Trying every `0..=max_padding` candidate costs up to 16 full LZ4 decodes
+/// per corrupt block; the padding is always a suffix of zeroes, so only that
+/// suffix needs to be considered. The compressed stream itself may also end
+/// in zeroes, which is why the result is capped but not reduced further.
+fn padding_candidates(stored: &[u8], max_padding: usize) -> usize {
+    stored
+        .iter()
+        .rev()
+        .take_while(|&&byte| byte == 0)
+        .take(max_padding)
+        .count()
+}
+
 /// Decompresses a stored block that may be padded with zeroes up to the
-/// alignment. LZ4 needs the exact compressed size, so try the possible sizes
-/// from the longest to the shortest.
+/// alignment. LZ4 needs the exact compressed size, so try only the possible
+/// sizes obtained by removing trailing padding.
 ///
 /// The destination is limited to `expected_size` with `LZ4_decompress_safe`
 /// (not `..._partial`): a stream that would expand further gets an error
-/// instead of being silently truncated, and the retries discard the padding.
+/// instead of being silently truncated.
 fn decompress_padded_block(
     comp_data: &[u8],
     stored_size: usize,
@@ -29,11 +43,12 @@ fn decompress_padded_block(
     max_padding: usize,
     buffer: &mut [u8],
 ) -> Option<usize> {
-    let max_padding = max_padding.min(stored_size);
+    let stored = comp_data.get(..stored_size)?;
     let dst = buffer.get_mut(..expected_size)?;
-    for padding in 0..=max_padding {
-        let compressed_end = stored_size - padding;
-        match lz4::decompress(&comp_data[..compressed_end], &mut dst[..]) {
+    let candidates = padding_candidates(stored, max_padding.min(stored.len()));
+    for padding in 0..=candidates {
+        let compressed_end = stored.len() - padding;
+        match lz4::decompress(&stored[..compressed_end], &mut dst[..]) {
             Ok(size) if size == expected_size => return Some(size),
             _ => {}
         }
@@ -196,12 +211,8 @@ pub fn decompressor(
         ));
     }
 
-    let mut index_table_bytes = vec![0u8; index_table_raw_size];
-    input_file
-        .read_exact(&mut index_table_bytes)
-        .map_err(|e| anyhow::Error::msg(format!("Cannot read the index table: {}", e)))?;
-
-    let index_table: Vec<u32> = u8_from_disk_to_u32(&index_table_bytes);
+    let index_table = read_u32_table(&mut input_file, index_table_raw_size / 4)
+        .map_err(|e| anyhow::Error::msg(format!("Cannot read the index table: {e}")))?;
     if index_table.is_empty() {
         return Err(anyhow::anyhow!("Index table is empty"));
     }
@@ -753,6 +764,14 @@ mod tests {
         // 2052 bytes is one byte over `block_size + alignment` (2048 + 2).
         let too_large = [0x8000_0010u32, 0x8000_0426u32];
         assert!(validate_index_table(&too_large, 1, 2048).is_err());
+    }
+
+    #[test]
+    fn padding_candidates_only_include_trailing_zeroes() {
+        assert_eq!(super::padding_candidates(&[1, 2, 3], 15), 0);
+        assert_eq!(super::padding_candidates(&[1, 0, 0, 0], 15), 3);
+        assert_eq!(super::padding_candidates(&[0; 20], 15), 15);
+        assert_eq!(super::padding_candidates(&[0; 4], 2), 2);
     }
 
     #[test]

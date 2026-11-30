@@ -4,7 +4,7 @@ use super::types::{
     INDEX_POSITION_MASK, INDEX_UNCOMPRESSED_FLAG, InputChunk, OutputChunk, QUEUE_TRANSFER_SIZE,
     lz4_acceleration,
 };
-use super::utils::{padding_calculator, u32_to_disk_u8};
+use super::utils::{padding_calculator, write_u32_table};
 use log::{debug, error, info, trace};
 use lzzzz::{lz4, lz4_hc};
 use std::cmp;
@@ -260,12 +260,19 @@ pub fn compressor(
 
                             // Processing the data block by block
                             debug!("Processing {} blocks", blocks_number);
+                            // Each block can grow by at most `alignment - 1`
+                            // padding bytes. Reserve that up front so the
+                            // per-block `resize` never reallocates the ~2 MiB
+                            // buffer. (No buffer pool: it was benchmarked and
+                            // rejected in an earlier audit.)
+                            let output_capacity = queue_real_size
+                                .saturating_add(blocks_number.saturating_mul(alignment - 1));
                             let mut out_message = OutputChunk {
                                 id: message.id,
                                 start_block: 0,
                                 compressed: vec![false; blocks_number],
                                 blocksize: vec![0; blocks_number],
-                                data: Vec::with_capacity(queue_real_size),
+                                data: Vec::with_capacity(output_capacity),
                             };
                             for i in 0..blocks_number {
                                 trace!("Working on block {}", i);
@@ -584,9 +591,9 @@ pub fn compressor(
                 return;
             }
 
-            // Write the new index
-            let index_table_u8 = u32_to_disk_u8(&index_table);
-            if let Err(e) = output_file.write_all(&index_table_u8) {
+            // Write the new index incrementally: no full-size `Vec<u8>`
+            // duplicate of the `Vec<u32>` table.
+            if let Err(e) = write_u32_table(&mut output_file, &index_table) {
                 error!("Error writing index table: {}", e);
                 writer_kill_switch.store(true, Ordering::SeqCst);
                 return;

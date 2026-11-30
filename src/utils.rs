@@ -1,13 +1,42 @@
-pub fn u32_to_disk_u8(data: &[u32]) -> Vec<u8> {
-    // Pre-allocate exact size; accept any slice, not just `&Vec<u32>`.
-    let mut output: Vec<u8> = Vec::with_capacity(data.len() * 4);
-    for value in data {
-        output.extend_from_slice(&value.to_le_bytes());
+use std::io::{self, Read, Write};
+
+/// Fixed staging size for index I/O. It keeps peak memory independent of the
+/// archive size: no full `u8` copy of the whole `Vec<u32>` is needed.
+const INDEX_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Writes little-endian `u32` entries in bounded chunks instead of building a
+/// second, full-size `Vec<u8>`.
+pub fn write_u32_table<W: Write>(writer: &mut W, data: &[u32]) -> io::Result<()> {
+    let mut chunk = vec![0u8; INDEX_CHUNK_BYTES];
+    for values in data.chunks(INDEX_CHUNK_BYTES / 4) {
+        let used = values.len() * 4;
+        for (slot, value) in chunk[..used].as_chunks_mut::<4>().0.iter_mut().zip(values) {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+        writer.write_all(&chunk[..used])?;
     }
-    output
+    Ok(())
 }
 
-pub fn u8_from_disk_to_u32(data: &[u8]) -> Vec<u32> {
+/// Reads `count` little-endian `u32` entries in bounded chunks, appending them
+/// directly to the returned table.
+pub fn read_u32_table<R: Read>(reader: &mut R, count: usize) -> io::Result<Vec<u32>> {
+    let total_bytes = count
+        .checked_mul(4)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "index table size overflow"))?;
+    let mut table = Vec::with_capacity(count);
+    let mut chunk = vec![0u8; INDEX_CHUNK_BYTES];
+    let mut remaining = total_bytes;
+    while remaining > 0 {
+        let n = remaining.min(chunk.len());
+        reader.read_exact(&mut chunk[..n])?;
+        table.extend(u8_from_disk_to_u32(&chunk[..n]));
+        remaining -= n;
+    }
+    Ok(table)
+}
+
+fn u8_from_disk_to_u32(data: &[u8]) -> Vec<u32> {
     data.as_chunks::<4>()
         .0
         .iter()
@@ -35,7 +64,7 @@ pub fn padding_calculator(pos_shift: u8, position: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::padding_calculator;
+    use super::{padding_calculator, read_u32_table, write_u32_table};
 
     #[test]
     fn padding_calculator_aligns_to_power_of_two() {
@@ -63,6 +92,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn u32_table_roundtrips_across_chunk_boundaries() {
+        // More than one 64 KiB chunk (16 Ki entries) to exercise the loop.
+        let values: Vec<u32> = (0..20_000).map(|i| 0x8000_0000 ^ (i * 7919)).collect();
+        let mut bytes = Vec::new();
+        write_u32_table(&mut bytes, &values).unwrap();
+        assert_eq!(bytes.len(), values.len() * 4);
+
+        let decoded = read_u32_table(&mut bytes.as_slice(), values.len()).unwrap();
+        assert_eq!(decoded, values);
+
+        // A truncated index must fail instead of yielding a short table.
+        let mut truncated = &bytes[..bytes.len() - 1];
+        assert!(read_u32_table(&mut truncated, values.len()).is_err());
+    }
+
+    #[test]
+    fn empty_u32_table_roundtrips() {
+        let mut bytes = Vec::new();
+        write_u32_table(&mut bytes, &[]).unwrap();
+        assert!(bytes.is_empty());
+        assert!(read_u32_table(&mut bytes.as_slice(), 0).unwrap().is_empty());
     }
 
     #[test]

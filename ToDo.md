@@ -199,16 +199,16 @@ Method: code + tests only; `ToDo.md` and `README.md` were deliberately ignored a
 
 ### P2 — performance / memory
 
-- [ ] **Index is materialised twice** — `src/compressor.rs:526`, `src/decompressor.rs:151-156`: `Vec<u32>` -> full `Vec<u8>` copy (~4 MiB per 2 GiB at 2 KiB blocks, ~134 MiB at 32 GiB). Serialize incrementally to the `BufWriter`; `drop(index_table_bytes)` after decoding.
-- [ ] **`resize()` on ~2 MiB chunk buffers can reallocate** — `src/compressor.rs:263-276`. `reserve(queue_real_size + alignment)` up front. (Do **not** reintroduce the buffer pool: it was benchmarked and rejected.)
+- [x] **Index is materialised twice** — `src/compressor.rs`, `src/decompressor.rs`, `src/utils.rs`. The `Vec<u32>` used to be copied into a second full `Vec<u8>` (~4 MiB per 2 GiB at 2 KiB blocks, ~134 MiB at 32 GiB). **Fixed:** `write_u32_table()` serializes entries to the `BufWriter` in 64 KiB chunks and `read_u32_table()` appends directly into the `Vec<u32>`; the raw `Vec<u8>` no longer exists. **Verified:** chunk-boundary roundtrip and truncation unit tests, plus 2 GiB old/new archive roundtrips.
+- [x] **`resize()` on ~2 MiB chunk buffers can reallocate** — `src/compressor.rs`. **Fixed:** each worker reserves `queue_real_size + blocks_number * (alignment - 1)` up front, so per-block padding `resize()` never reallocates. **Verified:** 2 GiB compress/decompress cycles completed without regressions; no buffer pool was reintroduced (it was benchmarked and rejected earlier).
 - [x] **Blocking `recv()` delays shutdown** — covered by P1 #4; compressor workers now use the existing `recv_timeout(100 ms)` pattern.
-- [ ] **Padding retry loop** — `src/decompressor.rs:20-35` can run up to `alignment` (<=16) full decodes on a corrupt block; valid files take the first attempt. Low priority, malformed-input cost only.
+- [x] **Padding retry loop** — `src/decompressor.rs`. `LZ4_decompress_safe` rejects trailing padding bytes, so up to 16 full decodes were attempted per block. **Fixed:** `padding_candidates()` only tries suffixes that are actually zero, capped by `max_padding`; non-zero suffixes need a single decode. **Verified:** candidate-count unit test and unchanged byte-identical 2 GiB roundtrip.
 
 ### P3 — tests / CI
 
 - [ ] `tests/fuzz_decompressor.rs:99-102` does **not** pass `--decompress`: a mutation that breaks the magic makes the tool compress and the test pass. Add the flag, a child timeout, output-size assertions, and a second baseline with a real LZ4 compressed block (current baseline is entirely raw).
 - [ ] `benches/compress_bench.rs:41-55` discards `status`; a failing binary looks faster. Assert success, add a decompression bench and RAII temp cleanup.
-- [ ] Missing tests: failed `--verify`, failed `sync_and_rename`, block corruption under `--check`, partial last block (all active roundtrips use multiples of 2048), SIGINT cleanup, and `--block-size` recorded in the header (`tests/block_size.rs:61-85`).
+- [ ] Missing tests: block corruption under `--check`, partial last block (all active roundtrips use multiples of 2048), and `--block-size` recorded in the header (`tests/block_size.rs:61-85`). Failed `--verify`, failed `sync_and_rename` and SIGINT cleanup are now covered by `tests/temp_file_safety.rs`.
 - [ ] `tests/reorder_corruption.rs:38-89` depends on scheduling; assert that reordering actually happened or add a deterministic seam.
 - [ ] `tests/ux_options.rs:42-60` does not clear `RUST_LOG`, which can override `--quiet`.
 - [ ] CI: add `--locked` (a `Cargo.lock` exists), an MSRV job for the declared `1.94.0`, and a scheduled job for the `#[ignore]` >2 GB test. Tag builds in `release.yml` publish without a test gate or binary smoke test.
@@ -221,4 +221,6 @@ Method: code + tests only; `ToDo.md` and `README.md` were deliberately ignored a
 
 **P1 closure evidence:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (20 unit tests + all integration suites, including 5 `temp_file_safety` tests) and `cargo build --release` are green with rustc 1.100.1. The 2 GiB roundtrip was re-run against the release binary both with the archive produced before the P1 changes and with a freshly generated one: `cmp` byte-identical in both cases.
 
-**Implementation order:** P0 #1 -> P0 #2/#3 -> P0 #4 -> P0 #5 -> (P1 #2 leak, same code path) -> remaining P1 -> P2 -> P3. All P0 and P1 findings have regression tests and `README.md` changelog entries. Next: P2 #1 (avoid materialising the index twice).
+**P2 closure evidence:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (23 unit tests + all integration suites) and `cargo build --release` are green with rustc 1.100.1. Against the pre-P2 release binary on the same 2 GiB input, compression went from 1.40–1.77 s to 1.10–1.20 s and decompression stayed in the 1.01–1.39 s range (baseline 1.25–1.31 s); no degradation was measured. Both the pre-P2 and freshly generated archives decode byte-identically with `cmp`.
+
+**Implementation order:** P0 #1 -> P0 #2/#3 -> P0 #4 -> P0 #5 -> (P1 #2 leak, same code path) -> remaining P1 -> P2 -> P3. All P0, P1 and P2 findings have regression tests and `README.md` changelog entries. Next: P3 #1 (fix the fuzz test so mutations really exercise decompression).
