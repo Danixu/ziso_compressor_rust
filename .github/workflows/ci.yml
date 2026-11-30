@@ -14,13 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7.0.1
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
 
       - name: cargo fmt --check
         run: cargo fmt --check
@@ -38,17 +38,17 @@ jobs:
       # `tests/fuzz_decompressor.rs` with both raw and LZ4-compressed baselines.
 
   msrv:
-    name: MSRV 1.94.0
+    name: MSRV 1.100.1
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7.0.1
 
-      - name: Install Rust 1.94.0
-        uses: dtolnay/rust-toolchain@1.94.0
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           key: msrv
 
