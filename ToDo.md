@@ -60,7 +60,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
   - **Done**: `drop(shared_rx_in)`, crossbeam MPMC, no `Mutex<Receiver>`.
 
 - [x] **Reporter thread** — `src/progress.rs`
-  - **Done**: shared `Progress`/`ProgressGuard`, `total.max(1)`, final 100% only on success, `Drop` stops/joins, `--quiet` suppresses stdout. `indicatif` not added.
+  - **Done**: shared `Progress`/`ProgressGuard`, `total.max(1)`, live elapsed time, final summary (elapsed time, blocks, ratio) only on success, `Drop` stops/joins, `--quiet` suppresses stdout. `indicatif` not added.
 
 - [x] **`let _ = output_file.write_all(&header)`** — `src/compressor.rs`
   - **Done**: propagated (also removed a double `anyhow::Error::msg` wrapper).

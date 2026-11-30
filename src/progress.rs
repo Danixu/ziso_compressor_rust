@@ -4,12 +4,16 @@
 //! `Progress` is clonable; clones share the same counters. `ProgressGuard`
 //! owns the spawned reporter thread and stops it on `stop()` *and* on `Drop`,
 //! so early returns (`?`, `return Err`, kill-switch paths) don't leak or hang
-//! the reporter. If the operation failed, no final "100%" is printed.
+//! the reporter. If the operation failed, no final summary is printed.
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+fn format_duration(duration: Duration) -> String {
+    format!("{:.2}s", duration.as_secs_f64())
+}
 
 #[derive(Clone)]
 pub struct Progress {
@@ -21,6 +25,7 @@ struct Inner {
     processed_blocks: AtomicUsize,
     original_bytes: AtomicU64,
     compressed_bytes: AtomicU64,
+    started: Instant,
     stop: AtomicBool,
     failed: AtomicBool,
     silent: bool,
@@ -64,6 +69,10 @@ impl Progress {
         self.inner.failed.load(Ordering::SeqCst)
     }
 
+    fn elapsed(&self) -> Duration {
+        self.inner.started.elapsed()
+    }
+
     fn ratio(compressed: u64, original: u64) -> f64 {
         // `original == 0` -> 0.0; never `x / 0`.
         if original > 0 {
@@ -89,8 +98,31 @@ impl Progress {
         // `print!`/`println!` panic on EPIPE; `write!` + ignore error, then flush.
         let _ = write!(
             out,
-            "\rProcessed: {}% | Compression ratio: {:.2}%",
-            pct, ratio
+            "\rProcessed: {}% | Compression ratio: {:.2}% | Elapsed: {}",
+            pct,
+            ratio,
+            format_duration(self.elapsed())
+        );
+        let _ = out.flush();
+    }
+
+    fn print_summary(&self, out: &mut impl Write) {
+        if self.inner.silent {
+            return;
+        }
+        let total = self.total();
+        let processed = self.processed().min(total);
+        let ratio = Self::ratio(self.compressed_bytes(), self.original_bytes());
+        // Keep the existing carriage-return progress line, then close it with a
+        // compact final summary on its own line.
+        let _ = writeln!(
+            out,
+            "\rDone in {} | Processed: {}% | Blocks: {}/{} | Compression ratio: {:.2}%",
+            format_duration(self.elapsed()),
+            self.percentage(),
+            processed,
+            total,
+            ratio
         );
         let _ = out.flush();
     }
@@ -113,11 +145,9 @@ impl Progress {
             thread::sleep(Duration::from_millis(100));
         }
 
-        // Final line: only on success, and only if not already at 100%.
+        // Final summary: only on success; never on failed/killed operations.
         if !self.failed() && !self.inner.silent {
-            self.print(&mut out, 100);
-            let _ = writeln!(out);
-            let _ = out.flush();
+            self.print_summary(&mut out);
         }
     }
 }
@@ -138,6 +168,7 @@ impl ProgressGuard {
                 processed_blocks: AtomicUsize::new(0),
                 original_bytes: AtomicU64::new(0),
                 compressed_bytes: AtomicU64::new(0),
+                started: Instant::now(),
                 stop: AtomicBool::new(false),
                 failed: AtomicBool::new(false),
                 silent,
@@ -163,7 +194,7 @@ impl ProgressGuard {
     }
 
     /// Stop the reporter and join it. `success == false` suppresses the final
-    /// "100%". Safe to call before `Drop`.
+    /// summary. Safe to call before `Drop`.
     pub fn stop(mut self, success: bool) {
         if !success {
             self.progress.set_failed();
@@ -182,7 +213,7 @@ impl ProgressGuard {
 impl Drop for ProgressGuard {
     fn drop(&mut self) {
         // Dropped without `stop(success)` (e.g. `?`, `return Err`, kill-switch
-        // path): stop the reporter and don't print a final 100%.
+        // path): stop the reporter and don't print a final summary.
         self.progress.set_failed();
         self.finish();
     }
@@ -191,6 +222,13 @@ impl Drop for ProgressGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_duration_reports_seconds() {
+        assert_eq!(format_duration(Duration::ZERO), "0.00s");
+        assert_eq!(format_duration(Duration::from_millis(1234)), "1.23s");
+        assert_eq!(format_duration(Duration::from_secs(61)), "61.00s");
+    }
 
     /// `total_blocks == 0` must not divide by zero.
     #[test]

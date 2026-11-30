@@ -188,9 +188,9 @@ fn run(args: Args) -> anyhow::Result<()> {
         info!(
             "File {} successfully!",
             if compressed {
-                "compressed"
-            } else {
                 "decompressed"
+            } else {
+                "compressed"
             }
         );
     }

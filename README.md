@@ -201,6 +201,12 @@ Apache License 2.0
 
 ## Changelog
 
+### 1.0.3
+
+- **Version:** bumped package version to `1.0.3`; no output format changes.
+- **Progress:** live progress now includes elapsed time, and successful compression/decompression prints a final summary with elapsed time, processed-block count and compression ratio. `--quiet` still suppresses progress output.
+- **Success log:** compression now says `File compressed successfully!` and decompression says `File decompressed successfully!`; the two messages are no longer reversed.
+
 ### 1.0.2
 
 Bugfix release. No output format changes; files using externally valid power-of-two block sizes are unaffected. Archives made with a non-power-of-two `--block-size` are now rejected (see below).
