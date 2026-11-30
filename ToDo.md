@@ -90,7 +90,7 @@ Legend: `[P0]` critical / data corruption, `[P1]` robustness, `[P2]` performance
   - **Done**: `parse_block_size`, `2048..=131072`, power of two, default 2048. `tests/block_size.rs` rejects non-powers such as `6144` that PCSX2 rejects.
 
 - [x] **Minimum compression savings** — `src/args.rs`, `src/types.rs`, `src/compressor.rs`
-  - **Done**: mutually exclusive `--min-savings-bytes` (default `1`, `< --block-size`) and `--min-savings-percent` (`< 100`); raw fallback unless actual padded LZ4 output meets the requested saving. `tests/min_savings.rs`.
+  - **Done**: mutually exclusive `--min-savings-bytes` (default `1`, `< --block-size`) and `--min-savings-percent` (`< 100`); raw fallback unless actual padded LZ4 output meets the requested saving; startup log reports the selected threshold/unit. `tests/min_savings.rs`.
 
 ---
 

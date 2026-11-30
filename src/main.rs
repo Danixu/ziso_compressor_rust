@@ -563,6 +563,14 @@ fn print_operation_info(
     info!("HDL fix: {}", args.hdl_fix);
 
     if !compressed {
+        if let Some(bytes) = args.min_savings_bytes {
+            info!("Minimum compression savings: {} bytes", bytes);
+        } else if let Some(percent) = args.min_savings_percent {
+            info!("Minimum compression savings: {}%", percent);
+        } else {
+            info!("Minimum compression savings: 1 byte");
+        }
+
         info!("Compression level: {}", args.level);
         if args.disable_hc {
             info!("LZ4 HC compression: Disabled");
