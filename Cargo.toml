@@ -1,13 +1,42 @@
 [package]
 name = "ziso"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 authors = ["Daniel Carrasco"]
 description = "Multithread ZSO converter written in Rust"
 license = "Apache-2.0"
+rust-version = "1.100.1"
+repository = "https://github.com/Danixu/ziso_compressor"
+readme = "README.md"
+keywords = ["ziso", "zso", "lz4", "compression", "cuebin"]
+categories = ["command-line-utilities", "compression"]
 
+# Plain `x.y` requirements use Cargo's default caret semantics (>=x.y.0, <(x+1).0.0),
+# so `cargo update` picks the newest compatible minor/patch release in the line.
+# For 0.y crates Cargo treats the minor as the compatibility boundary (<0.(y+1).0).
 [dependencies]
+libc = "0.2"
 clap = { version = "4.6", features = ["derive"] }
 log = "0.4"
 env_logger = "0.11"
-lzzzz = "2.0.0"
+lzzzz = "2.0"
+crossbeam-channel = "0.5"
+anyhow = "1.0"
+
+[dev-dependencies]
+criterion = "0.8"
+tempfile = "3.27"
+
+# LZ4HC's C code calls malloc() for its ~64 KiB per-block work buffer; on musl
+# that means mmap/munmap per block. Override C malloc too, not just Rust's alloc.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", features = ["override"] }
+
+[[bench]]
+name = "compress_bench"
+harness = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

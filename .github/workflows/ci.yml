@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    # PR branches are already covered by `pull_request`; without this filter a
+    # push to an open PR ran CI twice (push + synchronize).
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2.9.3
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked
+
+      - name: cargo build
+        run: cargo build --locked --release
+
+      # `cargo test --locked` does not require `cargo-fuzz`; fuzzing is done by
+      # `tests/fuzz_decompressor.rs` with both raw and LZ4-compressed baselines.
+
+  msrv:
+    name: MSRV 1.100.1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: msrv
+
+      - name: cargo check (MSRV)
+        run: cargo check --locked --all-targets
